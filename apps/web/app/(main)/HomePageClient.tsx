@@ -305,10 +305,19 @@ export default function HomePageClient() {
             ))}
           </div>
         )}
+        {/* The next page loads by itself as the end of the list nears (was a
+            "Load more" button, 2026-11-06). A failed load stops there and shows
+            Retry instead of refiring on every scroll. */}
         {!loading && pages[tab]?.nextCursor && (
-          <button onClick={() => void loadMore()} disabled={loadingMore} className="w-full py-4 text-sm text-muted hover:text-ink disabled:opacity-50">
-            {loadingMore ? t('sj.common.loading') : loadFailed ? t('sj.common.retry') : t('sj.home.loadMore')}
-          </button>
+          loadFailed && !loadingMore ? (
+            <button onClick={() => void loadMore()} className="w-full py-4 text-sm text-muted hover:text-ink">
+              {t('sj.common.retry')}
+            </button>
+          ) : (
+            <AutoLoadSentinel onVisible={() => void loadMore()} watchKey={`${tab}:${items.length}`}>
+              <p className="w-full py-4 text-center text-sm text-muted">{t('sj.common.loading')}</p>
+            </AutoLoadSentinel>
+          )
         )}
         {!loading && !loadFailed && items.length > 0 && !pages[tab]?.nextCursor && (
           <p className="py-6 text-center text-sm text-muted">{t('sj.home.caughtUp')}</p>
@@ -322,6 +331,28 @@ export default function HomePageClient() {
       </aside>
     </div>
   );
+}
+
+/** Calls `onVisible` when it scrolls within ~1.5 screens of the viewport --
+ *  about three posts ahead, so the next page is usually in before you reach
+ *  the end. `watchKey` changes per page: a fresh observer reports its first
+ *  state immediately, so a page too short to push the sentinel off screen
+ *  still loads the next one. `loadMore` itself skips while one is running. */
+function AutoLoadSentinel({ onVisible, watchKey, children }: { onVisible: () => void; watchKey: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const latest = useRef(onVisible);
+  useEffect(() => { latest.current = onVisible; });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => { if (entries.some((e) => e.isIntersecting)) latest.current(); },
+      { rootMargin: '0px 0px 150% 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [watchKey]);
+  return <div ref={ref}>{children}</div>;
 }
 
 function FeedSkeleton() {
