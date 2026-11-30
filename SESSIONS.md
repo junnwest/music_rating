@@ -5,6 +5,7 @@ Historical record of shipped features and session notes. Not needed at conversat
 ---
 
 **2026-11-29 (Mac, later) — Follow notifications, Instagram-style (iOS + web).**
+- **CI fix (same day):** GitHub CI's web build had failed on every push since 11-16. The 11-16 sitemap rewrite (`df190d2`) throws on a failed fetch, and CI has no Supabase env, so it fetched `undefined/rest/v1/...`. `idsInSlice` now returns empty only when `NEXT_PUBLIC_SUPABASE_URL` is unset. Checked with `next build` without the env (passes, empty sitemaps), plus lint, tsc and vitest (545 pass). Also: 1.2 (32) uploaded; 1.1's train was closed, hence 1.2.
 - **Found:** Confirm removed the row everywhere: `_notify_on_follow_request` deleted the notification when the request was deleted, and both apps dropped it locally. The approval also suppresses the "started following you" notification, so a confirmed follower left no trace at all. Other holes:
   - No Follow back button on "started following you" rows, and profiles never said "Follow back", even though `get_follow_state.follows_you` existed.
   - Notifications (newest 60) were the only place to answer a request, so older ones were unreachable.

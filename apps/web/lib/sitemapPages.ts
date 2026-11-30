@@ -103,6 +103,13 @@ async function idsBetween(table: string, lo: string, hi: string | null): Promise
 
 /** Every id in slice `slice` of `slices` equal slices of the uuid keyspace, ascending. */
 export async function idsInSlice(table: string, slice: number, slices: number): Promise<string[]> {
+  // No Supabase configured at all = a build with no database (GitHub CI has no env vars): build
+  // empty files instead of failing the build. Vercel always has the URL, so production keeps the
+  // throw-on-failure rule above.
+  if (!SUPABASE_URL) {
+    console.warn(`[sitemap] NEXT_PUBLIC_SUPABASE_URL unset; ${table} slice ${slice} built empty`);
+    return [];
+  }
   const parts = slices * SUB_SLICES;
   const ks = Array.from({ length: SUB_SLICES }, (_, j) => slice * SUB_SLICES + j);
   const results: string[][] = new Array(ks.length);
