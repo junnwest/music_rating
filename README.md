@@ -55,7 +55,7 @@ Features shipped as of 2026-06-08: Daily Question, preferred streaming platform,
 
 > **NEXT SESSION (written at close, 2026-11-29 Mac):**
 > 1. **Windows: restart the pipeline.** It has been down since 2026-11-16 22:14; commands in the 11-17 entry below (`run-pipeline.ps1` as a Scheduled Task). `git pull` first, because `pipeline.ts` changed (partial search misses). Then run the checks in PIPELINE_CHECKS.md.
-> 2. **Upload iOS 1.2 (32)** from Xcode after the pipeline restart. Version 1.1 is already approved on App Store Connect, so its train is closed (ITMS 90186/90062 on the first 11-29 upload attempt); bumped to 1.2.
+> 2. ✅ **iOS 1.2 (32) uploaded 2026-11-29** (delivery successful; only ITMS-90725, the iOS 27 SDK warning that applies from April 2027). Next: TestFlight check on the iPhone, then submit for review. Version 1.1 was already approved, so 1.1's train was closed (ITMS 90186/90062 on the first attempt), hence 1.2. **Before April 2027:** build with Xcode 27.
 > 3. **Try on the iPhone:** the follow flow (Confirm → Follow back → Following/Requested, the private-unfollow prompt, the Follow requests row), the flower-only loading screens, the Taste tab redesign, and a search for "hero family of the year" (Loma Vista first).
 > 4. **Web, signed in:** the same follow flow on /notifications and the bell popover, plus the badge picker save (untested since 11-16).
 > 5. **Naver Search Advisor → 연관 채널:** register `https://www.instagram.com/sillajukukr/`. Still pending: submit the sitemaps in Google Search Console and Naver (11-16 entry).
