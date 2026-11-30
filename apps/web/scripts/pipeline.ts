@@ -387,6 +387,37 @@ async function heldArtistByName(db: DB, query: string): Promise<{ id: string; ow
   return bestRow;
 }
 
+/**
+ * The artist inside a PARTIAL miss (`ios_search_partial`, 2026-11-07): a search where some artists
+ * came back but no album or song did -- in practice a "song + artist" query such as
+ * "hero family of the year", where the artist wasn't in the catalogue and the artist search only
+ * found loose matches ("Sly & the Family Stone"). The full query is not an artist name, and
+ * `resolveArtist` falls back to FUZZY matches when there's no exact one, so resolving it as-is
+ * could queue the wrong artist.
+ *
+ * Instead: try runs of words from either end of the query (longest first, at least two words), and
+ * accept a run only if we already hold it as an artist (→ a surfacing miss, nothing to ingest) or
+ * MusicBrainz has an artist whose name or alias is EXACTLY that run. One-word runs are skipped:
+ * "hero" or "love" exact-match some artist far too easily. Costs up to ~2 MB lookups per word.
+ */
+async function artistSpanOf(db: DB, query: string): Promise<string | null> {
+  const words = query.trim().split(/\s+/);
+  const spans: string[] = [];
+  for (let len = words.length - 1; len >= 2; len--) {
+    spans.push(words.slice(words.length - len).join(' ')); // "… family of the year": artist last
+    spans.push(words.slice(0, len).join(' '));             // "family of the year hero …": artist first
+  }
+  for (const span of spans) {
+    const held = await heldArtistByName(db, span);
+    if (held && held.own > 0) return span;
+    const r = await resolveArtist(span, null);
+    const norm = normalizeStr(span);
+    if (r.best && !r.ambiguous &&
+        (normalizeStr(r.best.name) === norm || (r.best.aliases ?? []).some(a => normalizeStr(a) === norm))) return span;
+  }
+  return null;
+}
+
 // ── FRESHNESS: re-poll artists whose next_check_at has passed for new releases ───
 // Shares the single MB worker (interleaved inside ingestLoop), since it hits MB too.
 // ingestArtist is MBID-idempotent, so a re-poll just adds any new release groups and
@@ -575,6 +606,18 @@ async function ingestLoop(db: DB) {
         // If we hold the name WITH releases, the failure is in surfacing it, not in having it: leave
         // the catalogue alone. If we hold it EMPTY, the fix is to re-poll the row we already have
         // rather than to create another one, so un-park its freshness and let that lane do it.
+        // A partial miss ("song + artist", see artistSpanOf) is resolved through the artist name
+        // found inside it, never the whole query.
+        if (m.type === 'ios_search_partial') {
+          const span = await artistSpanOf(db, m.query);
+          if (!span) {
+            console.log(`  [misses] ${m.query} — partial miss, no exact artist name inside it`);
+            await db.from('search_misses').update({ queued_at: now() }).eq('id', m.id);
+            continue;
+          }
+          console.log(`  [misses] ${m.query} — partial miss, artist "${span}"`);
+          m.query = span;
+        }
         const held = await heldArtistByName(db, m.query);
         if (held && held.own > 0) {
           console.log(`  [misses] ${m.query} — already held with ${held.own} groups; a search-surfacing miss, not a gap`);
