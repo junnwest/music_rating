@@ -15,6 +15,7 @@
  *   npx tsx --env-file=.env.local scripts/discover-itunes-recency.ts --artist="Simon Dominic"   # REPORT ONLY
  *   npx tsx --env-file=.env.local scripts/discover-itunes-recency.ts --limit=30                  # REPORT ONLY
  *   npx tsx --env-file=.env.local scripts/discover-itunes-recency.ts --artist="Simon Dominic" --ingest  # WRITES
+ *   add --compilations to also check label/Various Artists compilations the artist appears on
  *
  * DEFAULT IS REPORT-ONLY. Writing requires the explicit --ingest flag.
  *
@@ -37,7 +38,9 @@ import {
   getDB, releaseGroupKey, createIngestContext, findOrCreateReleaseGroup, ingestEdition,
   releaseType, artworkUrl, mapGenre, detectLanguage, type AlbumInput, type DB,
 } from './itunes-ingest-core';
-import { searchAlbum, searchArtist, fetchRecentDiscography, lookupCollections, fetchAlbumTracks } from './itunes-client';
+import { searchAlbum, searchArtist, fetchRecentDiscography, lookupCollections, fetchAlbumTracks, fetchRecentCompilationAppearances } from './itunes-client';
+import { searchAlbumsByTitle, albumWithTracks, artistAlbums } from './deezer-client';
+import { appleIdentityEvidence, identityProven } from './itunes-identity';
 
 export interface RecencyArtist {
   id: string; name: string; name_native: string | null; native_language: string | null; country: string | null;
@@ -63,7 +66,28 @@ async function resolveItunesArtist(
   ourKeys: Set<string>, nativeLang: string | null, cheapOnly = false,
 ): Promise<{ artistId: number; how: string } | null> {
   if (a.itunes_artist_id) return { artistId: Number(a.itunes_artist_id), how: 'stored' };
+  const r = await resolveCandidate(db, a, ours, ourKeys, nativeLang, cheapOnly);
+  if (!r) return null;
+  // VERIFY before trusting (and storing) any resolved id. Every step below picks an Apple artist by a
+  // NAME or one title; none of them proved the artist is ours. A shared title other than a
+  // self-titled one, or a shared record (same date ±3 d, same track count), is required.
+  // Apple's catch-all "Daydream" id put 46 foreign releases on the K-pop group DayDream (itunes-identity.ts).
+  const { albums } = await fetchRecentDiscography(r.artistId);
+  const ev = appleIdentityEvidence([a.name, a.name_native], ours.map(o => ({
+    titles: [o.title, o.native_title].filter(Boolean) as string[], date: o.first_release_date,
+    tracks: Math.max(0, ...(((o as any).releases ?? []) as { total_tracks: number | null }[]).map(x => x.total_tracks ?? 0)),
+  })), albums.map(al => ({ title: al.collectionName, date: (al.releaseDate ?? '').slice(0, 10) || null, tracks: al.trackCount ?? 0 })));
+  if (!identityProven(ev)) {
+    console.log(`  [recency] ${a.name}: Apple ${r.artistId} (${r.how}) not proven to be this artist${ev.selfTitledOnly ? ' (self-titled match only)' : ''} — not used`);
+    return null;
+  }
+  return r;
+}
 
+async function resolveCandidate(
+  db: DB, a: RecencyArtist, ours: { title: string; native_title: string | null; release_group_type?: string | null; first_release_date: string | null }[],
+  ourKeys: Set<string>, nativeLang: string | null, cheapOnly: boolean,
+): Promise<{ artistId: number; how: string } | null> {
   const { data: held } = await db.from('releases')
     .select('itunes_id, release_groups!inner(primary_artist_id)')
     .eq('release_groups.primary_artist_id', a.id).not('itunes_id', 'is', null).limit(20);
@@ -97,7 +121,7 @@ async function resolveItunesArtist(
 
 /** A joint credit ("Panda Gomm & Young B", "GIRIBOY, C JAMM & Black Nut") names this artist at top
  *  level. A feature ("EDENMATE (feat. Young B)" by RYUHAIF) does not, and is not this artist's release. */
-function isJointCredit(collectionArtist: string, appleName: string | null): boolean {
+export function isJointCredit(collectionArtist: string, appleName: string | null): boolean {
   if (!appleName) return false;
   const me = norm(appleName);
   return (collectionArtist ?? '').split(/\s*(?:,|&|×|\band\b)\s*/i).some(part => norm(part) === me);
@@ -136,6 +160,30 @@ async function refreshRecentArtwork(db: DB, albums: { collectionId: number; rele
   }
 }
 
+// ── Year-only dates ──
+// MusicBrainz often knows only the year, stored as `YYYY-01-01`: 219,270 groups on 2026-11-24, and
+// their editions are year-only too, so MB can't fix them. The apps show only the year, but newest-
+// first ordering and release windows read the full date. The scan already holds this artist's Apple
+// discography, so a same-title (title or native title) Apple album from the SAME year supplies the
+// real date for free. Only ever moves a placeholder to a real date within its own year.
+async function fixYearOnlyDates(db: DB, artistId: string, albums: { collectionName: string; releaseDate?: string }[]): Promise<void> {
+  const real = new Map<string, string>();
+  for (const al of albums) {
+    const d = (al.releaseDate ?? '').slice(0, 10);
+    if (d.length === 10 && d.slice(5) !== '01-01') real.set(releaseGroupKey(al.collectionName), d);
+  }
+  if (!real.size) return;
+  const { data } = await db.from('release_groups').select('id, title, native_title, first_release_date')
+    .eq('primary_artist_id', artistId).not('first_release_date', 'is', null);
+  for (const g of (data ?? []) as { id: string; title: string; native_title: string | null; first_release_date: string }[]) {
+    if (!g.first_release_date.endsWith('-01-01')) continue; // date column: filter in code, artist-scoped
+    const d = [g.title, g.native_title].filter(Boolean).map(t => real.get(releaseGroupKey(t as string))).find(Boolean);
+    if (!d || d.slice(0, 4) !== g.first_release_date.slice(0, 4)) continue;
+    await db.from('release_groups').update({ first_release_date: d }).eq('id', g.id).eq('first_release_date', g.first_release_date);
+    console.log(`  [recency] date ${g.first_release_date} → ${d} — "${g.title}"`);
+  }
+}
+
 export interface RecencyResult { resolved: boolean; how?: string; artistId?: number; ingested: number; gaps: { title: string; date: string }[] }
 
 /**
@@ -145,7 +193,7 @@ export interface RecencyResult { resolved: boolean; how?: string; artistId?: num
  * !ingest, so report mode writes nothing).
  */
 export async function scanArtistRecency(
-  db: DB, a: RecencyArtist, opts: { sinceMonths: number; ingest: boolean; country?: string; cheapResolveOnly?: boolean },
+  db: DB, a: RecencyArtist, opts: { sinceMonths: number; ingest: boolean; country?: string; cheapResolveOnly?: boolean; compilations?: boolean },
 ): Promise<RecencyResult> {
   const cutoff = new Date(Date.now() - opts.sinceMonths * 30 * 24 * 3600 * 1000).toISOString().slice(0, 10);
   const nativeLang = a.native_language ?? (opts.country === 'KR' ? 'ko' : null);
@@ -153,7 +201,7 @@ export async function scanArtistRecency(
 
   // Our catalog for this artist → dedup signals: title-key set (title + native_title) + dates.
   const { data: ours } = await db.from('release_groups')
-    .select('title, native_title, release_group_type, first_release_date').eq('primary_artist_id', a.id);
+    .select('title, native_title, release_group_type, first_release_date, releases(total_tracks)').eq('primary_artist_id', a.id);
   const ourKeys = new Set<string>();
   const ourDates = new Set<string>();
   for (const r of ours ?? []) {
@@ -193,41 +241,153 @@ export async function scanArtistRecency(
   }
   const missing = candidates.filter(al => !heldIds.has(al.collectionId));
 
-  if (opts.ingest) await refreshRecentArtwork(db, albums);
+  if (opts.ingest) {
+    await refreshRecentArtwork(db, albums);
+    await fixYearOnlyDates(db, a.id, albums);
+  }
 
   const gaps: { title: string; date: string }[] = [];
   let ingested = 0;
   for (const al of missing) {
-    const date = (al.releaseDate ?? '').slice(0, 10);
-    gaps.push({ title: al.collectionName, date });
-    const rtype = releaseType(al.trackCount ?? 0, al.collectionName);
-    const album: AlbumInput = {
-      collectionId: al.collectionId, artistId: al.artistId, artistName: al.artistName,
-      collectionName: al.collectionName, releaseDate: al.releaseDate, primaryGenreName: al.primaryGenreName,
-      trackCount: al.trackCount, artworkUrl100: al.artworkUrl100, country: al.country,
-    };
-    const group = await findOrCreateReleaseGroup(ctx, {
-      primaryArtistId: a.id, artistDisplay: al.artistName, title: al.collectionName,
-      appReleaseType: rtype, firstReleaseDate: date || null,
-      coverUrl: artworkUrl(al.artworkUrl100 ?? '') || null, genre: mapGenre(al.primaryGenreName ?? '') || null,
-    });
-    const tracks = opts.ingest ? await fetchAlbumTracks(al.collectionId, nativeLang) : [];
-    const native = detectLanguage(al.collectionName)
-      ? { titleNative: al.collectionName, artistNative: a.name_native ?? al.artistName, nativeLanguage: detectLanguage(al.collectionName)! }
-      : null;
-    const result = await ingestEdition(ctx, { album, primaryArtistId: a.id, group, native, tracks });
-    if (opts.ingest && result === 'inserted') {
-      // Provenance: tag this new group + its editions. is('source', null) never relabels MB rows.
-      await db.from('release_groups').update({ source: 'itunes' }).eq('id', group.id).is('source', null);
-      await db.from('releases').update({ source: 'itunes' }).eq('release_group_id', group.id).is('source', null);
-      ingested++;
-    }
+    gaps.push({ title: al.collectionName, date: (al.releaseDate ?? '').slice(0, 10) });
+    if (await ingestAppleAlbum(db, ctx, a, al, al.artistName, nativeLang, opts.ingest)) ingested++;
   }
   if (opts.ingest && ingested > 0) {
     // New recordings carry source=null; tag them for this artist (MB rows already say musicbrainz).
     await db.from('recordings').update({ source: 'itunes' }).eq('primary_artist_id', a.id).is('source', null);
   }
+  if (opts.compilations) {
+    const c = await scanCompilations(db, ctx, res.artistId, cutoff, nativeLang, opts.ingest);
+    ingested += c.ingested; gaps.push(...c.gaps);
+  }
   return { resolved: true, how: res.how, artistId: res.artistId, ingested, gaps };
+}
+
+/** Write one Apple collection as a release group of `owner` (plus its edition and tracks). Returns
+ *  true when a new edition was inserted. `artistDisplay` is what the group and edition show as the
+ *  artist: Apple's own credit for the artist's albums, the owner's name for a compilation (never
+ *  "Various Artists"). */
+async function ingestAppleAlbum(
+  db: DB, ctx: ReturnType<typeof createIngestContext>, owner: RecencyArtist, al: any,
+  artistDisplay: string, nativeLang: string | null, ingest: boolean,
+): Promise<boolean> {
+  const date = (al.releaseDate ?? '').slice(0, 10);
+  const rtype = releaseType(al.trackCount ?? 0, al.collectionName);
+  const album: AlbumInput = {
+    collectionId: al.collectionId, artistId: al.artistId, artistName: artistDisplay,
+    collectionName: al.collectionName, releaseDate: al.releaseDate, primaryGenreName: al.primaryGenreName,
+    trackCount: al.trackCount, artworkUrl100: al.artworkUrl100, country: al.country,
+  };
+  const group = await findOrCreateReleaseGroup(ctx, {
+    primaryArtistId: owner.id, artistDisplay, title: al.collectionName,
+    appReleaseType: rtype, firstReleaseDate: date || null,
+    coverUrl: artworkUrl(al.artworkUrl100 ?? '') || null, genre: mapGenre(al.primaryGenreName ?? '') || null,
+  });
+  const tracks = ingest ? await fetchAlbumTracks(al.collectionId, nativeLang) : [];
+  const native = detectLanguage(al.collectionName)
+    ? { titleNative: al.collectionName, artistNative: owner.name_native ?? artistDisplay, nativeLanguage: detectLanguage(al.collectionName)! }
+    : null;
+  const result = await ingestEdition(ctx, { album, primaryArtistId: owner.id, group, native, tracks });
+  if (!ingest || result !== 'inserted') return false;
+  // Provenance: tag this new group + its editions. is('source', null) never relabels MB rows.
+  await db.from('release_groups').update({ source: 'itunes' }).eq('id', group.id).is('source', null);
+  await db.from('releases').update({ source: 'itunes' }).eq('release_group_id', group.id).is('source', null);
+  return true;
+}
+
+// ── Compilations filed under someone else ──
+// A label/crew compilation is invisible to the album lookup above: Apple files "The Ship Of Theseus"
+// (Just Music, 2026-11-13, ten Swings tracks) under "Various Artists", so scanning Swings never sees it,
+// and the label's own catalogue row (Just Music, tier 'dormant', no Apple id) is never scanned in time.
+// MusicBrainz didn't have it either. It went missing with every lane healthy.
+//
+// The scanned artist's recent TRACKS do show it (fetchRecentCompilationAppearances). What Apple
+// can't tell us is whose release it is. Crediting it to the scanned artist would be wrong (it would
+// inflate their discography), and Apple's "Various Artists" names nobody. Deezer credits the release
+// to its actual owner ("Just Music"), the same convention MusicBrainz uses for Just Music's earlier
+// compilations (Ripple Effect, We Effect, Series). So:
+//   1. Deezer album search on the title; keep hits with the exact title key AND Apple's track count,
+//      not credited to Various Artists, released within 2 days of Apple's date. Exactly one owner.
+//   2. That owner must be exactly ONE artist already in the catalogue (name or native name), and
+//      their Deezer discography must share a title with ours: the same identity check
+//      resolveItunesArtist uses for a name match. We never create an artist here.
+//   3. The owner's own dedup gate (title key, exact date, Apple collection already held anywhere).
+// Anything uncertain is skipped: missing > wrong. OSTs fail step 1 (Deezer credits them to Various
+// Artists too), which is right, since we can't say whose they are.
+const DZ_VARIOUS = /^various artists$/i;
+const COMPILATION_DATE_SLACK_MS = 2 * 86_400_000;
+
+async function scanCompilations(
+  db: DB, ctx: ReturnType<typeof createIngestContext>, itunesArtistId: number, cutoff: string,
+  nativeLang: string | null, ingest: boolean,
+): Promise<{ ingested: number; gaps: { title: string; date: string }[] }> {
+  const out = { ingested: 0, gaps: [] as { title: string; date: string }[] };
+  const recent = (await fetchRecentCompilationAppearances(itunesArtistId)).filter(c => c.releaseDate >= cutoff);
+  if (!recent.length) return out;
+  const { data: held } = await db.from('releases').select('itunes_id').in('itunes_id', recent.map(c => c.collectionId));
+  const heldIds = new Set((held ?? []).map((r: any) => Number(r.itunes_id)));
+  const todo = recent.filter(c => !heldIds.has(c.collectionId));
+  if (!todo.length) return out;
+  const cols = new Map((await lookupCollections(todo.map(c => c.collectionId))).map(c => [c.collectionId, c]));
+
+  for (const c of todo) {
+    const al = cols.get(c.collectionId);
+    if (!al?.trackCount) continue;
+    const owner = await resolveCompilationOwner(db, al.collectionName, al.trackCount, c.releaseDate);
+    if (!owner) continue;
+
+    // The owner's dedup gate, same signals as the artist's own albums above.
+    const { data: ours } = await db.from('release_groups')
+      .select('title, native_title, first_release_date').eq('primary_artist_id', owner.id);
+    const keys = new Set<string>();
+    for (const r of (ours ?? []) as any[]) for (const t of [r.title, r.native_title]) if (t) keys.add(releaseGroupKey(t));
+    if (keys.has(releaseGroupKey(al.collectionName))) continue;
+    if ((ours ?? []).some((r: any) => r.first_release_date === c.releaseDate)) continue;
+
+    out.gaps.push({ title: `${al.collectionName} [compilation → ${owner.name}]`, date: c.releaseDate });
+    const lang = owner.native_language ?? nativeLang;
+    if (await ingestAppleAlbum(db, ctx, owner, al, owner.name, lang, ingest)) {
+      out.ingested++;
+      await db.from('recordings').update({ source: 'itunes' }).eq('primary_artist_id', owner.id).is('source', null);
+    }
+  }
+  return out;
+}
+
+async function resolveCompilationOwner(
+  db: DB, title: string, trackCount: number, appleDate: string,
+): Promise<RecencyArtist | null> {
+  const key = releaseGroupKey(title);
+  const hits = (await searchAlbumsByTitle(title))
+    .filter(h => releaseGroupKey(h.title) === key && h.nbTracks === trackCount && !DZ_VARIOUS.test(h.artistName));
+  const owners = new Map<number, string>();
+  for (const h of hits.slice(0, 3)) {
+    const detail = await albumWithTracks(h.id, false);
+    if (!detail?.releaseDate || Math.abs(Date.parse(detail.releaseDate) - Date.parse(appleDate)) > COMPILATION_DATE_SLACK_MS) continue;
+    owners.set(h.artistId, h.artistName);
+  }
+  if (owners.size !== 1) return null;
+  const [[dzId, dzName]] = [...owners];
+
+  // Exactly one catalogue artist by that name. ilike without wildcards = case-insensitive equality.
+  const pat = dzName.replace(/[\\%_]/g, m => `\\${m}`);
+  const cols = 'id, name, name_native, native_language, country, itunes_artist_id';
+  const [byName, byNative] = await Promise.all([
+    db.from('artists').select(cols).eq('ingest_state', 'tracks_done').ilike('name', pat).limit(3),
+    db.from('artists').select(cols).eq('ingest_state', 'tracks_done').ilike('name_native', pat).limit(3),
+  ]);
+  const cands = new Map<string, RecencyArtist>();
+  for (const r of [...(byName.data ?? []), ...(byNative.data ?? [])] as RecencyArtist[]) cands.set(r.id, r);
+  if (cands.size !== 1) return null;
+  const [owner] = [...cands.values()];
+
+  // Same act, not a namesake: its Deezer discography shares a title with ours.
+  const { data: ours } = await db.from('release_groups').select('title, native_title').eq('primary_artist_id', owner.id);
+  const ourKeys = new Set<string>();
+  for (const r of (ours ?? []) as any[]) for (const t of [r.title, r.native_title]) if (t) ourKeys.add(releaseGroupKey(t));
+  const theirs = await artistAlbums(dzId);
+  if (!theirs.some(x => ourKeys.has(releaseGroupKey(x.title)))) return null;
+  return owner;
 }
 
 // ── CLI ─────────────────────────────────────────────────────────────────────────
@@ -238,6 +398,7 @@ async function main() {
   const COUNTRY = arg('--country') ?? 'KR';
   const LIMIT = arg('--limit') ? parseInt(arg('--limit')!, 10) : 30;
   const ARTIST = arg('--artist') ?? null;
+  const COMPILATIONS = args.includes('--compilations'); // also check label/VA compilations (scanCompilations)
   const SINCE_MONTHS = arg('--since-months') ? parseInt(arg('--since-months')!, 10) : 12;
   const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -253,7 +414,7 @@ async function main() {
   let resolved = 0, ingested = 0;
   const hits: { artist: string; title: string; date: string }[] = [];
   for (const a of artists) {
-    const r = await scanArtistRecency(db, a as RecencyArtist, { sinceMonths: SINCE_MONTHS, ingest: INGEST, country: COUNTRY });
+    const r = await scanArtistRecency(db, a as RecencyArtist, { sinceMonths: SINCE_MONTHS, ingest: INGEST, country: COUNTRY, compilations: COMPILATIONS });
     if (r.resolved) resolved++;
     console.log(`  ${(a as any).name}: ${r.resolved ? `resolved (${r.how})` : 'NOT resolved on Apple'}`);
     ingested += r.ingested;

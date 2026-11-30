@@ -25,6 +25,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'crypto';
 import { writeSourceGenresBestEffort } from '../lib/genres/sourceWriter';
+import { datesCompatible, durationsMatch, editionMismatch, sameRecordEvidence } from './twin-match';
 
 export type DB = SupabaseClient;
 
@@ -268,12 +269,17 @@ export interface IngestOptions {
   dryRun: boolean;
   withTracks: boolean;
   skipSingles: boolean;
+  /** Tracks-off runs: lets ingestEdition fetch a tracklist just to rule out a duplicate (see
+   *  foldIntoDurationTwin). Not stored. Callers pass itunes-client's fetchAlbumTracks. */
+  fetchTracksForTwinCheck?: (collectionId: number) => Promise<{ title: string; durationMs: number | null }[]>;
 }
 
 interface GroupCacheEntry {
   id: string;
   canonicalReleaseId: string | null;
   canonicalDate: string | null; // YYYY-MM-DD of the current canonical edition
+  /** Created by THIS run and still empty: ingestEdition may fold it into a duration twin. */
+  fresh?: { primaryArtistId: string; title: string; type: string };
 }
 
 export interface IngestContext {
@@ -538,10 +544,127 @@ async function loadOrCreateGroup(
       genres:             args.genre ? [args.genre] : null,
     });
     if (error) throw new Error(`release_group insert "${args.title}": ${error.message}`);
+    await writeJointCredits(db, id, args.primaryArtistId, args.artistDisplay)
+      .catch(e => console.warn(`  [credits] ${args.title}: ${e instanceof Error ? e.message : e}`)); // never fails an ingest
   }
-  const entry: GroupCacheEntry = { id, canonicalReleaseId: null, canonicalDate: null };
+  const entry: GroupCacheEntry = {
+    id, canonicalReleaseId: null, canonicalDate: null,
+    fresh: { primaryArtistId: args.primaryArtistId, title: args.title, type: groupType },
+  };
   ctx.groupByKey.set(key, entry);
   return entry;
+}
+
+/* JOINT CREDITS FOR APPLE-SOURCED GROUPS. Credits (release_group_artists) were only ever written from
+   MusicBrainz's artist-credit, so an Apple release credited "SUPERBEE & UNEDUCATED KID" was linked to
+   SUPERBEE alone and never showed on Uneducated Kid's page (2026-11-30), against the 2026-11-24 rule
+   that collaborations show on every credited artist. Apple gives only the display string, so this is
+   deliberately narrow (missing > wrong):
+     - split at top level only (",", "&", "×", "and"); a "feat." part is a feature, not a credit;
+     - one part must be the primary artist itself, so "Simon & Garfunkel" (one act) is never split;
+     - every other part must match exactly ONE artist we already hold with releases, by name or alias;
+       an ambiguous or unknown name is skipped (no stub artists: they were the shadow-artist problem).
+   Position 0 is the primary. Idempotent (PK release_group_id, position). */
+export async function writeJointCredits(db: DB, groupId: string, primaryArtistId: string, display: string | null): Promise<number> {
+  if (!display || !/\s*(?:,|&|×|\band\b)\s*/i.test(display)) return 0;
+  const head = display.split(/\s+(?:feat\.?|ft\.?|featuring|with)\s+/i)[0];
+  const parts = head.split(/\s*(?:,|&|×|\band\b)\s*/i).map(p => p.trim()).filter(Boolean);
+  if (parts.length < 2) return 0;
+  const { data: prim } = await db.from('artists').select('id, name, name_native').eq('id', primaryArtistId).maybeSingle();
+  if (!prim) return 0;
+  const { data: primAliases } = await db.from('artist_aliases').select('alias_norm').eq('artist_id', primaryArtistId);
+  const primKeys = new Set([prim.name, prim.name_native].filter(Boolean).map((n: string) => normalizeStr(n))
+    .concat((primAliases ?? []).map((x: any) => x.alias_norm)));
+  if (!parts.some(p => primKeys.has(normalizeStr(p)))) return 0;
+  const primPart = parts.find(p => primKeys.has(normalizeStr(p)))!;
+  const rows = [{ release_group_id: groupId, artist_id: primaryArtistId, position: 0, credited_as: primPart }];
+  for (const part of parts) {
+    const k = normalizeStr(part);
+    if (primKeys.has(k)) continue;
+    const ids = new Set<string>();
+    const { data: byName } = await db.from('artists').select('id').ilike('name', part.replace(/[%_]/g, ''));
+    for (const r of byName ?? []) ids.add((r as any).id);
+    const { data: byAlias } = await db.from('artist_aliases').select('artist_id').eq('alias_norm', k);
+    for (const r of byAlias ?? []) ids.add((r as any).artist_id);
+    ids.delete(primaryArtistId);
+    if (!ids.size) continue;
+    const { data: withRel } = await db.rpc('artists_with_releases', { p_ids: [...ids] });
+    const real = (withRel ?? []).map((r: any) => r.artist_id as string);
+    if (real.length !== 1) continue; // unknown or ambiguous: skip
+    if (!rows.some(r => r.artist_id === real[0])) rows.push({ release_group_id: groupId, artist_id: real[0], position: rows.length, credited_as: part });
+  }
+  if (rows.length < 2) return 0;
+  const { error } = await db.from('release_group_artists').upsert(rows, { onConflict: 'release_group_id,position', ignoreDuplicates: true });
+  if (error) throw new Error(error.message);
+  return rows.length - 1;
+}
+
+/* THE SAME RECORD UNDER ANOTHER NAME. The title-key match above can't see a group MusicBrainz holds
+   under its Korean title while Apple calls it something else: 꿈의 팝송 / "Pop Song of the Dream",
+   성인식 / "Sexual Perceptions". Every such pair became a duplicate; 1,775 were merged on 2026-11-24.
+   Track durations are the language-independent evidence (twin-match.ts), and they only exist once
+   the tracks are fetched, so this runs in ingestEdition, not in loadOrCreateGroup.
+
+   Returns the one existing group of this artist (any source) that is the same record, or null:
+   compatible date, same track count, durations agreeing both ways, no edition word on one side only,
+   not a compilation, and a UNIQUE hit. Missing > wrong: anything else means "insert as before". */
+async function findDurationTwin(
+  db: DB, artistId: string, selfId: string, title: string, type: string, date: string | null,
+  durations: (number | null)[], trackTitles: string[],
+): Promise<{ id: string; title: string } | null> {
+  if (!date || type === 'compilation' || durations.length === 0) return null;
+  const { data, error } = await db.from('release_groups')
+    .select('id, title, release_group_type, first_release_date, releases(total_tracks, release_tracks(position, recordings(duration_ms, title)))')
+    .eq('primary_artist_id', artistId).neq('id', selfId).neq('release_group_type', 'compilation');
+  if (error) { console.warn(`  [twin] lookup failed: ${error.message}`); return null; } // never fails an ingest
+  const hits = (data ?? []).filter((g: any) => {
+    if (!datesCompatible(g.first_release_date, date) || editionMismatch(g.title, title)) return false;
+    return (g.releases ?? []).some((r: any) => {
+      const tr = [...(r.release_tracks ?? [])].sort((a: any, b: any) => a.position - b.position);
+      // Durations, then evidence it's the same recording and not another-language version (twin-match.ts).
+      return durationsMatch(tr.map((t: any) => t.recordings?.duration_ms ?? null), durations)
+        && sameRecordEvidence(title, g.title, trackTitles, tr.map((t: any) => t.recordings?.title ?? ''), date, g.first_release_date);
+    });
+  });
+  return hits.length === 1 ? { id: hits[0].id, title: hits[0].title } : null;
+}
+
+/** Cheap pre-check before fetching tracks: any other group of this artist with a compatible date and
+ *  this track count? Most new releases have none, so a tracks-off drain stays fast. */
+async function hasPlausibleTwin(db: DB, artistId: string, selfId: string, date: string | null, trackCount: number): Promise<boolean> {
+  if (!date || trackCount <= 0) return false;
+  const { data } = await db.from('release_groups').select('id, first_release_date, releases!inner(total_tracks)')
+    .eq('primary_artist_id', artistId).neq('id', selfId).eq('releases.total_tracks', trackCount);
+  return (data ?? []).some((g: any) => datesCompatible(g.first_release_date, date));
+}
+
+/**
+ * Shared by the iTunes and Spotify writers. `group` was created by this run and has no edition yet
+ * (`fresh` set): if findDurationTwin finds the same record under another title, delete the empty new
+ * group and repoint `group` to the twin, so the caller's edition, the cache and later provenance
+ * updates all land on the existing row. Decided once per group; never fails an ingest.
+ */
+export async function foldIntoDurationTwin(
+  db: DB,
+  group: { id: string; canonicalReleaseId: string | null; canonicalDate: string | null; fresh?: { primaryArtistId: string; title: string; type: string } },
+  date: string | null,
+  tracks: { title: string; durationMs: number | null }[],
+): Promise<void> {
+  if (!group.fresh || !tracks.length) return;
+  const f = group.fresh;
+  group.fresh = undefined;
+  const twin = await findDurationTwin(db, f.primaryArtistId, group.id, f.title, f.type, date,
+    tracks.map(t => t.durationMs), tracks.map(t => t.title));
+  if (!twin) return;
+  const { count } = await db.from('releases').select('id', { count: 'exact', head: true }).eq('release_group_id', group.id);
+  if (count) return; // something already filed an edition here; leave it to the dedup lane
+  await db.from('release_groups').delete().eq('id', group.id);
+  const { data: canon } = await db.from('releases').select('id, release_date')
+    .eq('release_group_id', twin.id).eq('is_canonical', true).maybeSingle();
+  console.log(`  [twin] "${f.title}" is "${twin.title}" (same tracks) — filed as an edition, no duplicate`);
+  group.id = twin.id;
+  group.canonicalReleaseId = canon?.id ?? null;
+  group.canonicalDate = canon?.release_date ?? null;
 }
 
 // ── Editions (releases) + recordings + release_tracks ──────────────────────────
@@ -581,6 +704,16 @@ export async function ingestEdition(
     const genre = mapGenre(album.primaryGenreName ?? '') || null;
     const date  = album.releaseDate?.slice(0, 10) ?? null;
     const native = args.native ?? null;
+
+    // A group this run just created, about to get its first edition: fold it into an existing twin
+    // if the artist already holds the same record under another title. With tracks off (fast bulk
+    // drains), tracks are fetched for the check only, and only when a plausible twin exists.
+    let checkTracks: { title: string; durationMs: number | null }[] = args.tracks;
+    if (group.fresh && !checkTracks.length && opts.fetchTracksForTwinCheck
+        && await hasPlausibleTwin(db, group.fresh.primaryArtistId, group.id, date, album.trackCount ?? 0)) {
+      checkTracks = await opts.fetchTracksForTwinCheck(album.collectionId);
+    }
+    await foldIntoDurationTwin(db, group, date, checkTracks);
 
     // Canonical: wins if the group has no canonical yet, or this edition is dated earlier.
     const isCanonical =

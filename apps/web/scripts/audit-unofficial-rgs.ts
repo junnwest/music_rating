@@ -32,7 +32,7 @@
  */
 import * as fs from 'node:fs';
 import { getDB, type DB } from './itunes-ingest-core';
-import { browseArtistReleasesDetailed } from './mb-client';
+import { browseArtistReleasesDetailed, browseReleaseGroupEditions } from './mb-client';
 
 const arg = (f: string) => process.argv.find(a => a.startsWith(`${f}=`))?.split('=').slice(1).join('=');
 const APPLY = process.argv.includes('--apply');
@@ -44,6 +44,8 @@ const OUT = arg('--out') ?? 'scripts/data/unofficial-rgs.json';
 // had just reviewed -- the run would look clean because it never examined them. backfill-rg-covers-caa
 // splits its state the same way for the same reason.
 const STATE = APPLY ? 'scripts/data/unofficial-rgs-state.json' : 'scripts/data/unofficial-rgs-state.report.json';
+const DELETE_STATUSES = new Set(['Bootleg', 'Pseudo-Release']);
+const BACKUP = `scripts/data/unofficial-rgs-backup-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.jsonl`;
 
 interface Finding {
   artist: string; artistId: string; rgId: string; mbid: string; title: string;
@@ -62,8 +64,10 @@ async function sql<T>(query: string): Promise<T[]> {
   const ref = process.env.NEXT_PUBLIC_SUPABASE_URL?.match(/https:\/\/([a-z0-9]+)\.supabase\.co/)?.[1];
   if (!token || !ref) throw new Error('SUPABASE_ACCESS_TOKEN / NEXT_PUBLIC_SUPABASE_URL required');
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    if (attempt) await new Promise(r => setTimeout(r, 1000 * 2 ** attempt));
+  // 6 tries, 5s doubling (~2.5 min): the 2026-11-25 catalog-wide apply died on a Supabase 5xx HTML
+  // page that outlasted the old 4-try / ~14s window.
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (attempt) await new Promise(r => setTimeout(r, 5000 * 2 ** (attempt - 1)));
     try {
       const res = await fetch(`https://api.supabase.com/v1/projects/${ref}/database/query`, {
         method: 'POST',
@@ -168,7 +172,7 @@ async function main() {
 
   console.log(`[unofficial] ${targets.length} artist(s) to check${APPLY ? '  *** APPLY ***' : '  (report only)'}`);
   const findings: Finding[] = [];
-  let checked = 0, deleted = 0, keptRated = 0, truncatedSkips = 0, unknownStatus = 0;
+  let checked = 0, deleted = 0, keptRated = 0, keptPromo = 0, truncatedSkips = 0, unknownStatus = 0;
 
   for (const a of targets) {
     // TRUNCATION MAKES ABSENCE UNPROVABLE. This script deletes on the strength of "MusicBrainz
@@ -180,16 +184,21 @@ async function main() {
     // them costs real release groups. The artist is NOT marked done, so a later run with a higher
     // cap (or a per-release-group check) can still do them.
     let editions: any[];
+    let perGroup = false; // truncated artist: ask MB per release group instead (see below)
     try {
       // 1,200 is under the lowest observed real cut-off (1,530 of 3,563), so anything above it
       // would truncate anyway -- bail on page 1 instead of paying 40 requests to learn that.
       const browsed = await browseArtistReleasesDetailed(a.mbid, { maxTotal: 1200 });
       if (browsed.truncated) {
-        console.warn(`  ~ ${a.name}: listing truncated at ${browsed.seen}/${browsed.total} — skipped, cannot prove absence`);
+        // PER-GROUP FALLBACK (2026-11-24). Skipping these meant the artists with the MOST bootlegs were
+        // never cleaned: the web audit found ~100 on Pink Floyd, 59 on Guns N' Roses, 55 on Radiohead.
+        // /release?release-group= returns every edition of ONE group, so absence is provable again,
+        // at one request per group we hold.
+        console.warn(`  ~ ${a.name}: listing truncated at ${browsed.seen}/${browsed.total} — checking per release group`);
         truncatedSkips++;
-        continue;
+        perGroup = true;
       }
-      editions = browsed.releases;
+      editions = perGroup ? [] : browsed.releases;
     } catch (e) { console.warn(`  ! ${a.name}: ${(e as Error).message}`); continue; }
 
     // rgId -> statuses of every edition MB knows for it
@@ -223,6 +232,13 @@ async function main() {
           where rg.primary_artist_id = '${a.id}'`)).map(r => r.release_group_id));
 
     for (const rg of ours) {
+      if (perGroup) {
+        try {
+          const one = await browseReleaseGroupEditions(rg.mb_release_group_id);
+          if (one.truncated) continue; // can't prove absence for this group either
+          byRg.set(rg.mb_release_group_id, one.releases.map(r => r.status ?? 'null'));
+        } catch (e) { console.warn(`  ! ${a.name} / ${rg.title}: ${(e as Error).message}`); continue; }
+      }
       const st = byRg.get(rg.mb_release_group_id);
       // No editions returned => MB told us nothing, not that it is unofficial. Leave it alone.
       if (!st || st.length === 0) continue;
@@ -248,6 +264,12 @@ async function main() {
 
       if (APPLY) {
         if (ratings > 0) { keptRated++; continue; }   // never destroy a user's rating
+        // ONLY PROVEN BOOTLEGS ARE DELETED (2026-11-25). A Promotion-only group is often a real single
+        // whose commercial edition MB simply lacks, so it is reported but kept.
+        if (!known.some(s => DELETE_STATUSES.has(s))) { keptPromo++; continue; }
+        // Backup BEFORE the delete: the row and its editions, appended to one JSON-lines file.
+        const { data: full } = await db.from('release_groups').select('*, releases(*)').eq('id', rg.id).maybeSingle();
+        if (full) fs.appendFileSync(BACKUP, JSON.stringify(full) + '\n');
         const { error } = await db.from('release_groups').delete().eq('id', rg.id);
         if (error) console.warn(`  ! delete ${rg.title}: ${error.message}`); else deleted++;
       }
@@ -267,9 +289,10 @@ async function main() {
   console.log(`\n  artists checked        ${checked}`);
   console.log(`  unofficial-only groups ${findings.length}`);
   console.log(`  skipped (status unset) ${unknownStatus}  — MusicBrainz records no status; unknown is not unofficial`);
-  console.log(`  skipped (truncated)    ${truncatedSkips}  — absence unprovable, left for a later pass`);
+  console.log(`  truncated (per-group)  ${truncatedSkips}  — checked one release group at a time`);
   console.log(`  by type                ${JSON.stringify(byType)}`);
   console.log(`  carrying user ratings  ${findings.filter(f => f.ratings > 0).length}  (never deleted)`);
+  if (APPLY) console.log(`  deleted (bootleg)      ${deleted}  · kept promo-only ${keptPromo} · kept rated ${keptRated} · backup ${BACKUP}`);
   if (APPLY) console.log(`  DELETED                ${deleted}`);
   console.log(`\n  report → ${OUT}`);
   if (!APPLY) console.log('  report only — re-run with --apply to delete (rated groups are still skipped)');

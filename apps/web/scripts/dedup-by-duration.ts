@@ -76,6 +76,7 @@ const DATE_WINDOW = Number(arg('--date-window') ?? 45);
    duration is evidence; a human confirming "these two are the same record" is better evidence, and a
    reported duplicate should not have to satisfy a heuristic to get fixed. The merge still runs every
    guard below - rating migration, the cascade refusal, native_title preservation, survivor choice. */
+const IDS_FILE = arg('--ids-file');
 const ONLY_IDS = (arg('--ids') ?? '').split(',').map(x => x.trim()).filter(Boolean);
 const withinDays = (a: string | null, b: string | null, days: number): boolean => {
   if (!a || !b) return false;                       // an unknown date corroborates nothing
@@ -106,20 +107,34 @@ const isNonLatin = (s: string): boolean =>
     return cp > 0x24f && !(cp >= 0x2000 && cp <= 0x206f);
   });
 
-async function query<T>(sql: string): Promise<T[]> {
+async function query<T>(sql: string, attempt = 0): Promise<T[]> {
   const token = process.env.SUPABASE_ACCESS_TOKEN;
   const ref = process.env.NEXT_PUBLIC_SUPABASE_URL?.match(/https:\/\/([a-z0-9]+)\.supabase\.co/)?.[1];
   if (!token || !ref) throw new Error('SUPABASE_ACCESS_TOKEN / NEXT_PUBLIC_SUPABASE_URL required');
-  const res = await fetch(`https://api.supabase.com/v1/projects/${ref}/database/query`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query: sql }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`https://api.supabase.com/v1/projects/${ref}/database/query`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: sql }),
+    });
+  } catch (e) {
+    // Dropped connection ("fetch failed: other side closed") ended a 2,513-set run at 525.
+    if (attempt < 6) { await new Promise(r => setTimeout(r, 5_000 * 2 ** attempt)); return query<T>(sql, attempt + 1); }
+    throw e;
+  }
+  // The Management API throttles (429 "ThrottlerException") under sustained use: a long --ids-file
+  // run died on it 2026-11-24 after ~250 sets. Back off and retry rather than abort mid-run.
+  if ((res.status === 429 || res.status >= 500) && attempt < 6) {
+    await new Promise(r => setTimeout(r, 5_000 * 2 ** attempt));
+    return query<T>(sql, attempt + 1);
+  }
   if (!res.ok) throw new Error(`query failed: ${res.status} ${await res.text()}`);
   return (await res.json()) as T[];
 }
 
 async function main() {
+  if (IDS_FILE) return mergeFile(IDS_FILE);
   if (ONLY_IDS.length >= 2) return mergeSpecific(ONLY_IDS);
   /* PAIRING HAPPENS IN SQL, clustering in code.
      The comparison is per-track with a tolerance, which a hash cannot express - E SENS's 저금통 and its
@@ -280,7 +295,8 @@ async function main() {
 
 
 /** The write half, shared by the swept path and by an explicit --ids merge. */
-async function applyPlans(plans: { keep: Row; drop: Row[] }[]) {
+class BlockedByUserData extends Error {}
+async function applyPlans(plans: { keep: Row; drop: Row[] }[], opts?: { throwOnBlock?: boolean }) {
   let titlesKept = 0;
   let deleted = 0;
   // Progress is printed as it goes: each survivor needs its own round-trip, so ~500 sets means
@@ -349,6 +365,7 @@ async function applyPlans(plans: { keep: Row; drop: Row[] }[]) {
       console.error('\n  ABORTED — rows being removed carry user data this tool will not merge:');
       for (const b of blocking) console.error(`    ${b.table_name}: ${b.n} row(s)`);
       console.error('  Move those by hand, then re-run.');
+      if (opts?.throwOnBlock) throw new BlockedByUserData();
       process.exit(1);
     }
   }
@@ -418,6 +435,35 @@ async function applyPlans(plans: { keep: Row; drop: Row[] }[]) {
  * and the run aborts rather than let a cascade take a review, mix, list, pin or save.
  */
 async function mergeSpecific(ids: string[]) {
+  const plan = await planSpecific(ids);
+  if (!plan) process.exit(1);
+  if (!APPLY) { console.log('\n  (report only — re-run with --apply)'); return; }
+  await applyPlans([plan]);
+}
+
+/* --ids-file=<path>: many already-verified sets, one per line (comma-separated ids). Same guards as
+   --ids, but planned and applied in one process: per-set invocations spend ~13 s each on startup, so
+   1,024 sets took ~3.7 h that way. Sets are still applied ONE AT A TIME, so the user-data guard can
+   skip just the blocked set instead of ending the run. A set that fails a check is skipped, not fatal. */
+async function mergeFile(path: string) {
+  const sets = fs.readFileSync(path, 'utf8').split(/\r?\n/)
+    .map(l => l.split(',').map(x => x.trim()).filter(Boolean)).filter(s => s.length >= 2);
+  let done = 0, skipped = 0, blocked = 0;
+  for (const [i, ids] of sets.entries()) {
+    const p = await planSpecific(ids);
+    if (!p) { skipped++; continue; }
+    if (APPLY) {
+      try { await applyPlans([p], { throwOnBlock: true }); }
+      catch (e) { if (e instanceof BlockedByUserData) { blocked++; console.error(`  [ids-file] BLOCKED ${ids.join(',')}`); continue; } throw e; }
+    }
+    done++;
+    if ((i + 1) % 25 === 0 || i === sets.length - 1) {
+      console.log(`[ids-file] ${i + 1}/${sets.length} sets · ${APPLY ? 'merged' : 'planned'} ${done} · skipped ${skipped} · blocked by user data ${blocked}`);
+    }
+  }
+}
+
+async function planSpecific(ids: string[]): Promise<{ keep: Row; drop: Row[] } | null> {
   const quoted = ids.map(x => `'${x}'`).join(',');
   const rows = await query<Row>(`
     select rg.id, rg.title, rg.native_title, rg.release_group_type type, rg.first_release_date::text date,
@@ -428,9 +474,9 @@ async function mergeSpecific(ids: string[]) {
            (select count(*) from ratings t where t.release_group_id = rg.id) ratings
       from release_groups rg join artists a on a.id = rg.primary_artist_id
      where rg.id in (${quoted})`);
-  if (rows.length < 2) { console.error(`  only ${rows.length} of ${ids.length} id(s) exist — nothing to merge`); process.exit(1); }
+  if (rows.length < 2) { console.error(`  only ${rows.length} of ${ids.length} id(s) exist — nothing to merge`); return null; }
   const artists = new Set(rows.map(r => r.artist_id));
-  if (artists.size > 1) { console.error('  ABORTED — these release groups belong to different artists'); process.exit(1); }
+  if (artists.size > 1) { console.error('  ABORTED — these release groups belong to different artists'); return null; }
 
   const ranked = [...rows].sort((a, b) =>
     Number(isNonLatin(a.title ?? '')) - Number(isNonLatin(b.title ?? ''))
@@ -444,8 +490,7 @@ async function mergeSpecific(ids: string[]) {
 [dedup-duration] explicit merge${APPLY ? '  *** APPLY ***' : '  (report only)'}`);
   console.log(`  KEEP "${plan.keep.title}" [${plan.keep.source}/${plan.keep.type}/tr${plan.keep.tracks}/${plan.keep.date}] ratings ${plan.keep.ratings}`);
   for (const d of plan.drop) console.log(`     drop "${d.title}" [${d.source}/${d.type}/tr${d.tracks}/${d.date}] ratings ${d.ratings}`);
-  if (!APPLY) { console.log('\n  (report only — re-run with --apply)'); return; }
-  await applyPlans([plan]);
+  return plan;
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

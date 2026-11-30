@@ -72,7 +72,7 @@ export interface ItunesTrack { position: number; title: string; durationMs: numb
 // Match key: releaseGroupKey strips deluxe/remaster/etc., but iTunes K-pop names also
 // carry release-TYPE suffixes the MB title doesn't ("MY WORLD - The 3rd Mini Album - EP",
 // "Armageddon - The 1st Album", "LEMONADE - Single") — strip those too so they match.
-function albumKey(title: string): string {
+export function albumKey(title: string): string {
   const stripped = (title ?? '')
     .replace(/\s*[-–—]\s*the\s+\d+(st|nd|rd|th)\s+(full[- ]?length\s+|mini\s+|single\s+)?(album|ep|mixtape|lp)\b.*$/i, '')
     .replace(/\s*[-–—]\s*(ep|single|lp|mixtape|mini album|album)\s*$/i, '');
@@ -157,6 +157,30 @@ export async function fetchRecentDiscography(itunesArtistId: number): Promise<{ 
   const results: any[] = data?.results ?? [];
   const artistRow = results.find(r => r.wrapperType === 'artist' && r.artistId === itunesArtistId);
   return { artistName: artistRow?.artistName ?? null, albums: results.filter(isAlbum) as ItunesAlbum[] };
+}
+
+/** For the RECENCY lane: collections that hold this artist's recent TRACKS but are filed under a
+ *  different album artist: label/crew compilations ("The Ship Of Theseus", Apple: Various Artists;
+ *  "AP Melodies", Apple: 에이피 알케미) and OSTs. The album lookup above never lists these, because
+ *  Apple scopes it to collections whose album artist is this artist. Apple only sets
+ *  `collectionArtistName` on a song when the album artist differs from the track artist, so that
+ *  field is the filter. One call; `sort=recent` keeps new releases inside the 50-song window. */
+export interface CompilationAppearance {
+  collectionId: number; collectionName: string; collectionArtistName: string; releaseDate: string; tracks: number;
+}
+export async function fetchRecentCompilationAppearances(itunesArtistId: number): Promise<CompilationAppearance[]> {
+  const data = await itunesGet(`${ITUNES_BASE}/lookup?id=${itunesArtistId}&entity=song&limit=50&sort=recent`);
+  const byId = new Map<number, CompilationAppearance>();
+  for (const r of (data?.results ?? []) as any[]) {
+    if (r.wrapperType !== 'track' || !r.collectionArtistName || !r.collectionId) continue;
+    const c = byId.get(r.collectionId);
+    if (c) { c.tracks++; continue; }
+    byId.set(r.collectionId, {
+      collectionId: r.collectionId, collectionName: r.collectionName ?? '', collectionArtistName: r.collectionArtistName,
+      releaseDate: (r.releaseDate ?? '').slice(0, 10), tracks: 1,
+    });
+  }
+  return [...byId.values()];
 }
 
 /** Look up known collection ids (up to ~50 in one call) → their collections, in any order. Uses the

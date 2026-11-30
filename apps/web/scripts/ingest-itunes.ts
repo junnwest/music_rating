@@ -430,7 +430,7 @@ async function main() {
   console.log('');
 
   const db    = getDB();
-  const ctx   = createIngestContext(db, { dryRun: DRY_RUN, withTracks: WITH_TRACKS, skipSingles: false });
+  const ctx   = createIngestContext(db, { dryRun: DRY_RUN, withTracks: WITH_TRACKS, skipSingles: false, fetchTracksForTwinCheck: WITH_TRACKS ? undefined : fetchTracks });
   const state = loadState();
 
   let stats: Stats;

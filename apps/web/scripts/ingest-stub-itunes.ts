@@ -196,7 +196,7 @@ async function main() {
   if (!rows.length) { console.log('  nothing matched'); return; }
 
   const db = getDB();
-  const ctx = createIngestContext(db, { dryRun: !WRITE, withTracks: !NO_TRACKS, skipSingles: false });
+  const ctx = createIngestContext(db, { dryRun: !WRITE, withTracks: !NO_TRACKS, skipSingles: false, fetchTracksForTwinCheck: NO_TRACKS ? (id: number) => fetchAlbumTracks(id, null) : undefined });
 
   const total = { groups: 0, editions: 0, tracks: 0 };
   for (const row of rows) {

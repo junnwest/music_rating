@@ -233,9 +233,20 @@ const AREA_STATE = path.resolve('scripts/pipeline-area-state.json');
    to have looked once. This lane surfaces the count; `npm run dedup:kr:apply` does the merging.
    Set DEDUP_AUTO_APPLY=1 only if you have accepted that trade. */
 const DEDUP_DETECT     = process.env.DEDUP_DETECT !== '0';
-const DEDUP_AUTO_APPLY = process.env.DEDUP_AUTO_APPLY === '1';
+// ON by default since 2026-11-24 (Jun's decision), now that detection is the measured twin rule
+// (detect-twins.ts) and every run writes a backup first. DEDUP_AUTO_APPLY=0 returns to report-only.
+const DEDUP_AUTO_APPLY = process.env.DEDUP_AUTO_APPLY !== '0';
 const DEDUP_INTERVAL_MS = envInt('DEDUP_INTERVAL_MS', 86_400_000);  // once a day
 const DEDUP_CHECK_MS    = envInt('DEDUP_CHECK_MS', 3_600_000);      // re-check the due-gate hourly
+// ── BACKFILL lane (iTunes) — old albums MB never catalogued, for artists we already hold ──
+// discover-itunes-backfill.ts was a manual tool, so gaps stayed until someone noticed: Uneducated Kid
+// had 4 of ~11 albums/EPs, J-Tong 5 of 7 (reported 2026-11-30); its own header says MB has 7 of P-Type's
+// ~35. The lane runs its resumable KR sweep (persisted cursor, iTunes-block back-off, six guards incl.
+// identity proof) in small slices: BACKFILL_BATCH artists every BACKFILL_POLL_MS, ~1,200/day, a full
+// KR pass in ~2 weeks, then it starts over. Albums/EPs only; suspects stay review-only. BACKFILL=0 off.
+const BACKFILL         = process.env.BACKFILL !== '0';
+const BACKFILL_BATCH   = envInt('BACKFILL_BATCH', 25);
+const BACKFILL_POLL_MS = envInt('BACKFILL_POLL_MS', 1_800_000);
 const DEDUP_STATE = path.resolve('scripts/pipeline-dedup-state.json');
 
 // ── NEWRELEASES lane (MB date-window sweep) — how the WHOLE catalog stays current ──
@@ -942,7 +953,9 @@ async function recencyLoop(db: DB) {
       const batchList = (phase === 'cheap' ? cheapDue : due).slice(0, RECENCY_TIER_BATCH);
       let tierBatch = 0;
       for (const a of batchList) {
-        const r = await scanArtistRecency(db, a, { sinceMonths: RECENCY_SINCE_MONTHS, ingest: true, country: a.country ?? undefined, cheapResolveOnly: phase === 'cheap' });
+        // compilations: hot/active artists only (one extra iTunes call per scan), the artists whose
+        // label/crew compilations people actually look for. See scanCompilations.
+        const r = await scanArtistRecency(db, a, { sinceMonths: RECENCY_SINCE_MONTHS, ingest: true, country: a.country ?? undefined, cheapResolveOnly: phase === 'cheap', compilations: true });
         scanned++; tierBatch += r.ingested; ingested += r.ingested;
         if (r.artistId) a.itunes_artist_id = r.artistId; // also stored in the DB; saves re-resolving before the roster reloads
         for (const g of r.gaps) console.log(`  [recency] +"${a.name}" — ${g.date} ${g.title} (tier ${a.ingest_priority})`);
@@ -1087,6 +1100,37 @@ function dedupCursor(): number { try { return Date.parse(JSON.parse(fs.readFileS
 function saveDedupCursor() { try { fs.writeFileSync(DEDUP_STATE, JSON.stringify({ lastRunAt: now() })); } catch { /* best-effort */ } }
 
 /** Cross-language duplicate detection. Runs the standalone script so the SQL pairing stays in one place. */
+async function backfillLoop(db: DB) {
+  if (!BACKFILL || DRAIN_ONCE) { await beat(db, 'backfill', { status: BACKFILL ? 'idle (drain-only)' : 'off', last_active: now() }); return; }
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const run = promisify(execFile);
+  let ingested = 0, errs = 0;
+  for (;;) {
+    try {
+      await beat(db, 'backfill', { status: 'running', last_active: now(), current_item: `KR sweep, next ${BACKFILL_BATCH} artists` });
+      // Child process, like the dedup lane: the sweep keeps module-level iTunes block state and a
+      // cursor file, and a crash in it must not take this process down. node + tsx CLI, not npx.
+      const tsxCli = [path.resolve('node_modules/tsx/dist/cli.mjs'), path.resolve('../../node_modules/tsx/dist/cli.mjs')]
+        .find(p => fs.existsSync(p));
+      if (!tsxCli) throw new Error('tsx CLI not found — cannot run the backfill sweep');
+      const { stdout } = await run(process.execPath,
+        [tsxCli, '--env-file=.env.local', 'scripts/discover-itunes-backfill.ts', '--country=KR', '--ingest', `--limit=${BACKFILL_BATCH}`],
+        { maxBuffer: 32 << 20, windowsHide: true, timeout: 3 * 3_600_000 });
+      const m = stdout.match(/Ingested \(albums\/EPs[^)]*\): (\d+)/);
+      const n = m ? Number(m[1]) : 0;
+      ingested += n;
+      for (const line of stdout.split('\n').filter(l => /^\s+\S.*ok .*\+[1-9]/.test(l))) console.log(`  [backfill]${line}`);
+      await beat(db, 'backfill', { status: 'idle', last_active: now(), items_done: ingested, current_item: `+${n} this slice` });
+    } catch (e) {
+      errs++;
+      await beat(db, 'backfill', { status: 'error', last_active: now(), errors: errs, current_item: (e as Error).message.slice(0, 120) });
+      console.log(`  [backfill] ERROR: ${(e as Error).message.slice(0, 200)}`);
+    }
+    await sleep(BACKFILL_POLL_MS);
+  }
+}
+
 async function dedupLoop(db: DB) {
   if (!DEDUP_DETECT) { await beat(db, 'dedup', { status: 'off', last_active: now() }); return; }
   const { execFile } = await import('node:child_process');
@@ -1110,15 +1154,21 @@ async function dedupLoop(db: DB) {
         path.resolve('../../node_modules/tsx/dist/cli.mjs'),
       ].find(p => fs.existsSync(p));
       if (!tsxCli) throw new Error('tsx CLI not found — cannot run the dedup scan');
-      const args = [tsxCli, '--env-file=.env.local', 'scripts/dedup-by-duration.ts',
-        '--mixed-script-only', '--cross-source-only', '--script=korean', '--tolerance=1', '--date-window=45'];
-      if (DEDUP_AUTO_APPLY) args.push('--apply');
-      const { stdout } = await run(process.execPath, args, { maxBuffer: 32 << 20, windowsHide: true });
-      const m = stdout.match(/\[dedup-duration\] (\d+) set\(s\)/);
+      // Detection uses the twin rule (detect-twins.ts / twin-match.ts), which writes a merge list and a
+      // backup; the merge itself goes through dedup-by-duration --ids-file, which moves ratings,
+      // preserves native titles and records dropped MBIDs so a re-poll can't recreate them.
+      const list = 'scripts/data/twins-to-merge.txt';
+      const { stdout } = await run(process.execPath, [tsxCli, '--env-file=.env.local', 'scripts/detect-twins.ts', `--out=${list}`],
+        { maxBuffer: 32 << 20, windowsHide: true });
+      const m = stdout.match(/\[twins\] (\d+) set\(s\)/);
       const n = m ? Number(m[1]) : 0;
+      if (n > 0 && DEDUP_AUTO_APPLY) {
+        await run(process.execPath, [tsxCli, '--env-file=.env.local', 'scripts/dedup-by-duration.ts', `--ids-file=${list}`, '--apply'],
+          { maxBuffer: 32 << 20, windowsHide: true });
+      }
       found += n;
       saveDedupCursor();   // stamp AFTER a clean scan so a mid-scan crash retries next cycle
-      console.log(`  [dedup] ${n} cross-language duplicate set(s)${DEDUP_AUTO_APPLY ? ' — MERGED' : ' — report only, run npm run dedup:kr:apply to merge'}`);
+      console.log(`  [dedup] ${n} duplicate set(s)${DEDUP_AUTO_APPLY ? ' — MERGED (backup in scripts/data/twins-backup-*.json)' : ` — report only, merge with dedup-by-duration --ids-file=${list} --apply`}`);
       await beat(db, 'dedup', { status: 'idle', last_active: now(), items_done: found, current_item: `${n} set(s) found; next in ~${Math.round(DEDUP_INTERVAL_MS / 3_600_000)}h` });
       await sleep(DEDUP_CHECK_MS);
     } catch (e) {
@@ -1319,6 +1369,7 @@ async function main() {
     supervise(db, 'recency', recencyLoop),     // iTunes — recent releases MB lacks (auto but safe)
     supervise(db, 'recency-spotify', recencySpotifyLoop), // Spotify — same job, independent circuit/cursor
     supervise(db, 'reconcile', reconcileLoop), // link source='itunes' rows to MB once it catches up
+    supervise(db, 'backfill', backfillLoop),   // iTunes — old albums/EPs MB never catalogued (KR, slow sweep)
     supervise(db, 'dedup', dedupLoop),    // cross-language duplicate detection (daily, report-only by default)
     supervise(db, 'area', areaLoop),           // MB country/area re-sweep — keeps KR coverage current (weekly)
     supervise(db, 'newreleases', newReleasesLoop), // MB date-window sweep — flags artists with actual new releases (daily)

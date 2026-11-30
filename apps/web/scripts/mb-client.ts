@@ -268,6 +268,15 @@ export async function searchArtistsByQuery(luceneQuery: string, limit = 100, off
 // came out since X?" costs ~1 request per 100 groups, versus ~3 requests PER ARTIST to ask 67k
 // artists the same question one at a time. Artist MBIDs come straight off the credit, so the caller
 // can intersect against the catalog without any name resolution.
+/** Does this release group still exist in MusicBrainz? 'gone' = 404 (deleted); 'merged' = MB answers
+ *  with a different MBID (merged into another group); 'exists' otherwise. Throws MbUnavailableError
+ *  when MB can't answer, so an outage is never read as a deletion. */
+export async function releaseGroupStatus(mbid: string): Promise<'exists' | 'gone' | 'merged'> {
+  const g = await mbGet(`/release-group/${mbid}`);
+  if (!g) return 'gone';
+  return g.id && g.id !== mbid ? 'merged' : 'exists';
+}
+
 export interface MbReleaseGroupPage {
   count: number;
   groups: {
@@ -502,6 +511,10 @@ export interface MbArtistRelease {
   /** MB text-representation language (ISO 639-3) — the language of the TRACKLIST
    *  TITLES, not the lyrics (a Korean rap release with English titles is 'eng'). */
   language: string | null;
+  /** Barcode as MB holds it: '' = editor recorded "no barcode", null = not entered. */
+  barcode: string | null;
+  /** Label names from label-info; MB's special "[no label]" label is dropped, so [] = no label known. */
+  labels: string[];
 }
 
 // Bulk-fetch ALL of an artist's release editions WITH tracks+ISRCs in pages of 100.
@@ -540,7 +553,7 @@ export async function browseArtistReleasesDetailed(
   // from the page size.
   for (;;) {
     const data = await mbGet(
-      `/release?artist=${artistMbid}&inc=${enc('recordings isrcs artist-credits media release-groups')}&limit=100&offset=${offset}`,
+      `/release?artist=${artistMbid}&inc=${enc('recordings isrcs artist-credits media release-groups labels')}&limit=100&offset=${offset}`,
     );
     const rs: any[] = data?.releases ?? [];
     for (const r of rs) out.push(toArtistRelease(r));
@@ -573,6 +586,10 @@ function toArtistRelease(r: any): MbArtistRelease {
     coverFront: r['cover-art-archive']?.front ?? false,
     tracks: parseMedia(r.media),
     language: r['text-representation']?.language ?? null,
+    barcode: r.barcode ?? null,
+    // 'labels' in inc costs no extra request: it rides the same browse page (junk-rule.ts reads it).
+    labels: ((r['label-info'] ?? []) as any[]).map(li => li?.label?.name as string | undefined)
+      .filter((n): n is string => !!n && n !== '[no label]'),
   };
 }
 
@@ -589,7 +606,7 @@ export async function browseReleaseGroupEditions(
   const out: MbArtistRelease[] = [];
   for (let offset = 0, page = 0; ; page++) {
     const data = await mbGet(
-      `/release?release-group=${releaseGroupMbid}&inc=${enc('recordings isrcs artist-credits media release-groups')}&limit=100&offset=${offset}`,
+      `/release?release-group=${releaseGroupMbid}&inc=${enc('recordings isrcs artist-credits media release-groups labels')}&limit=100&offset=${offset}`,
     );
     const rs: any[] = data?.releases ?? [];
     for (const r of rs) out.push(toArtistRelease(r));

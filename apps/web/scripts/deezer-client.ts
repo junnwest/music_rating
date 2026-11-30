@@ -55,6 +55,17 @@ export async function searchAlbums(artist: string, title: string, limit = 5): Pr
   }));
 }
 
+export interface DzAlbumByTitle { id: number; title: string; nbTracks: number; artistId: number; artistName: string }
+/** Plain album search by title, widest page. The fielded `album:"…"` form returns nothing for many
+ *  real titles, and a common title ("The Ship Of Theseus": 67 albums) pushes the right one far down
+ *  the ranking, so callers filter this list by exact title and track count themselves. */
+export async function searchAlbumsByTitle(title: string, limit = 100): Promise<DzAlbumByTitle[]> {
+  const data = await dz(`/search/album?q=${enc(title)}&limit=${limit}`);
+  return (data?.data ?? []).map((a: any): DzAlbumByTitle => ({
+    id: a.id, title: a.title, nbTracks: a.nb_tracks ?? 0, artistId: a.artist?.id ?? 0, artistName: a.artist?.name ?? '',
+  }));
+}
+
 /** The artist's own albums (Deezer's /artist/{id}/albums is already scoped to them). */
 export async function artistAlbums(artistId: number, limit = 100): Promise<DzAlbum[]> {
   const data = await dz(`/artist/${artistId}/albums?limit=${limit}`);
