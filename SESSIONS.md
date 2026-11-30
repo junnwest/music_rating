@@ -36,7 +36,7 @@ Historical record of shipped features and session notes. Not needed at conversat
   - `ProfileView` says "Follow back".
   - New i18n keys `sj.common.followBackBtn`/`ok` and `sj.notifications.followRequestsTitle`/`followRequestsMore`/`actionFailed`.
 - **Checked:** iOS simulator build succeeds; web `tsc`, eslint and `next build` are clean. Not tried on the iPhone or signed in on web.
-- **Shipped:** committed and pushed with the rest of the pending local work (11-06 Taste redesign, 11-07 search fixes + `pipeline.ts`, web home auto-load, loading screens). iOS build 31 → **32** (1.1); Jun archives and uploads from Xcode.
+- **Shipped:** committed and pushed with the rest of the pending local work (11-06 Taste redesign, 11-07 search fixes + `pipeline.ts`, web home auto-load, loading screens). iOS build 31 → **32**. The first upload failed: 1.1 is already approved, so the 1.1 train is closed (ITMS 90186 / 90062). `MARKETING_VERSION` bumped 1.1 → **1.2**. The iOS 27 SDK warning (from April 2027) and the Sentry dSYM "Upload Symbols Failed" are the usual non-blocking ones.
 
 ---
 
