@@ -17,6 +17,7 @@ import SwiftUI
 /// (cover + name + proportional bar + share); this makes it the primary view
 /// instead of a secondary detail panel next to a treemap.
 struct TasteMapView: View {
+    @Environment(\.tasteTheme) private var theme
     let data: TasteProfileResponse.TasteGraph
 
     @State private var worldIndex: Int? = nil
@@ -104,7 +105,7 @@ struct TasteMapView: View {
                         Text(String(localized: "All worlds"))
                             .font(.jakarta(13, weight: .semibold))
                     }
-                    .foregroundStyle(Color.sjBlue)
+                    .foregroundStyle(theme.accent)
                 }
                 .transition(.opacity)
             }
@@ -119,7 +120,7 @@ struct TasteMapView: View {
             // below it and the list scrolls internally once it can't fit.
             Group {
                 if isTasteShareSnapshot {
-                    rowList
+                    shareRows
                 } else {
                     ScrollView(.vertical) {
                         rowList
@@ -194,6 +195,80 @@ struct TasteMapView: View {
         .id(openWorld?.key ?? "worlds")
     }
 
+    /// The covers `shareRows` shows, as the URLs `CoverImage` loads
+    /// (thumbnails), for the share sheet to load before drawing.
+    var shareCoverURLs: [URL] {
+        let byTag = albumsByTag
+        return distinctCovers(worldOrder.map { worldAlbums(data.worlds[$0], in: byTag) })
+            .compactMap { $0.flatMap { URL(string: $0.thumbnailUrl) } }
+    }
+
+    /// The share card's list: every world (at most 10) at once, in shorter
+    /// rows than the live list, which scrolls once it runs past the screen.
+    /// Always the world level -- a picture can't drill in.
+    private var shareRows: some View {
+        let order = worldOrder
+        let covers = distinctCovers(order.map { worldAlbums(data.worlds[$0], in: albumsByTag) })
+        let tight = order.count > 7
+        return VStack(spacing: 0) {
+            ForEach(Array(order.enumerated()), id: \.element) { i, idx in
+                let w = data.worlds[idx]
+                if i > 0 { Rectangle().fill(theme.line).frame(height: 1) }
+                HStack(spacing: 10) {
+                    shareCover(covers[i], side: tight ? 30 : 40)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(w.primary)
+                                .font(.jakarta(13.5, weight: .semibold))
+                                .foregroundStyle(theme.ink)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text("\(Int((w.share * 100).rounded()))%")
+                                .font(.jakarta(11.5))
+                                .monospacedDigit()
+                                .foregroundStyle(theme.muted)
+                        }
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(theme.line)
+                                Capsule()
+                                    .fill(theme.score(w.avg ?? 3))
+                                    .frame(width: max(4, geo.size.width * min(1, w.share)))
+                            }
+                        }
+                        .frame(height: 4)
+                    }
+                    if let avg = w.avg {
+                        Text(String(format: "%.1f", avg))
+                            .font(.jakarta(12.5, weight: .black))
+                            .monospacedDigit()
+                            .foregroundStyle(theme.scoreNumber(avg))
+                            .frame(width: 34, height: 22)
+                            .background(theme.scoreFill(avg))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+                .padding(.vertical, tight ? 5 : 8)
+            }
+        }
+    }
+
+    /// A fixed-size cover for the share card: `CachedImage` straight, not
+    /// `CoverImage`, whose `GeometryReader` wrapper isn't needed at a known
+    /// size and is one more thing a one-shot ImageRenderer pass has to settle.
+    private func shareCover(_ url: String?, side: CGFloat) -> some View {
+        Group {
+            if let url, let u = URL(string: url.thumbnailUrl) {
+                CachedImage(url: u) { theme.line }
+                    .scaledToFill()
+            } else {
+                theme.line
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+    }
+
     private func drillIn(_ idx: Int) {
         Haptics.selection()
         navigatingForward = true
@@ -235,6 +310,7 @@ struct TasteMapView: View {
 /// of the fixed app-blue those bars use, since color-as-score is this
 /// component's whole point (see the ramp legend below the list).
 private struct MapRow: View {
+    @Environment(\.tasteTheme) private var theme
     let label: String
     let meta: String
     let avg: Double?
@@ -251,19 +327,19 @@ private struct MapRow: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(label)
                         .font(.jakarta(15, weight: .semibold))
-                        .foregroundStyle(Color.sjInk)
+                        .foregroundStyle(theme.ink)
                         .lineLimit(1)
 
                     Text(meta)
                         .font(.jakarta(12))
-                        .foregroundStyle(Color.sjMuted)
+                        .foregroundStyle(theme.muted)
                         .lineLimit(1)
 
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.sjBorder)
+                            Capsule().fill(theme.line)
                             Capsule()
-                                .fill(Spectrum.ring(avg ?? 3))
+                                .fill(theme.score(avg ?? 3))
                                 .frame(width: max(4, geo.size.width * min(1, pct)))
                         }
                     }
@@ -281,7 +357,7 @@ private struct MapRow: View {
                     .renderingMode(.template)
                     .resizable().scaledToFit()
                     .frame(width: 11, height: 11)
-                    .foregroundStyle(Color.sjBorder)
+                    .foregroundStyle(theme.line)
             }
             .padding(.vertical, 12)
             .contentShape(Rectangle())
@@ -297,9 +373,10 @@ private struct MapRow: View {
 /// slide, or the sheet) appeared. A light background tint + slight scale
 /// while pressed closes that gap without needing a full row-card redesign.
 private struct RowPressStyle: ButtonStyle {
+    @Environment(\.tasteTheme) private var theme
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(Color.sjBlue.opacity(configuration.isPressed ? 0.06 : 0))
+            .background(theme.accent.opacity(configuration.isPressed ? 0.06 : 0))
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }

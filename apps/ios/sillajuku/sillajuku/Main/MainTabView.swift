@@ -303,55 +303,19 @@ struct MainTabView: View {
 
 // MARK: - Loading view
 
-/// Static, not animated -- per user request, the breathing logo and the
-/// bouncing wave dots were both removed in favor of the same calm,
-/// motionless treatment `AuthView`'s sign-up screen already uses: flower +
-/// wordmark centered over a cream canvas, with two oversized, low-opacity
-/// flowers watermarked into the corners.
+/// Minimal, per user request (2026-11-29): just the flower, centered on the
+/// cream canvas -- no wordmark, no corner watermark flowers, no animation.
+/// Matches sillajukuApp's LaunchLoadingView (shown just before this on a cold
+/// launch) exactly, so the two read as one screen.
 private struct AppLoadingView: View {
     var body: some View {
         ZStack {
-            // sjCream, not the prior literal white -- matches AuthView now.
-            // Still forced light below, same reasoning as before: sjInk is
-            // adaptive (its dark value is near-white), so without forcing
-            // the wordmark would lose contrast against this cream canvas
-            // the moment the system/app is in dark mode.
             Color.sjCream.ignoresSafeArea()
 
-            // Decorative flowers -- same positions/sizes as AuthView's,
-            // ignoresSafeArea so geo covers the full screen (no .clipped()
-            // needed, physical screen edges handle it).
-            GeometryReader { geo in
-                let topFlowerSize = geo.size.width * 1.4
-                Image("logo-flower")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: topFlowerSize)
-                    .opacity(0.09)
-                    .position(x: geo.size.width * 0.82, y: geo.size.width * 0.22 + topFlowerSize * 0.5 - geo.size.width * 0.3)
-
-                Image("logo-flower")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: geo.size.width)
-                    .opacity(0.09)
-                    .position(x: geo.size.width * 0.18, y: geo.size.height - geo.size.width * 0.22)
-            }
-            .ignoresSafeArea()
-
-            VStack(spacing: 14) {
-                Image("logo-flower")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 152, height: 152)
-
-                Image("logo-text")
-                    .resizable()
-                    .renderingMode(.template)
-                    .scaledToFit()
-                    .frame(height: 16)
-                    .foregroundStyle(Color.sjInk)
-            }
+            Image("logo-flower")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 152, height: 152)
         }
         .colorScheme(.light)
     }

@@ -767,6 +767,14 @@ struct HomeView: View {
         .background(Color.clear)
     }
 
+    /// Scroll-triggered next page. Skipped after a failed load -- the
+    /// Retry button takes over -- so a bad connection doesn't refire a
+    /// request on every scroll. `loadMore` itself skips while one is running.
+    private func autoLoadMore(explore: Bool) {
+        guard !viewModel.feedErrors.contains(explore ? "explore" : "following") else { return }
+        Task { await viewModel.loadMore(explore: explore) }
+    }
+
     @ViewBuilder
     private func feedList(posts: [FeedPost], isLoading: Bool, emptyMessage: LocalizedStringKey, scrollTrigger: UUID, isExplore: Bool) -> some View {
         if isLoading {
@@ -795,21 +803,33 @@ struct HomeView: View {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 10) {
                         Color.clear.frame(height: 0).id("feed-top")
+                        // The next page loads by itself once the third-last
+                        // post scrolls into view (was a "Load more" button,
+                        // 2026-11-06). A failed load stops there and shows
+                        // Retry instead of retrying on every scroll.
+                        let prefetchId = posts.count >= 3 ? posts[posts.count - 3].id : posts.last?.id
                         ForEach(posts) { post in
                             postCard(post, isExplore: isExplore)
                                 .onScrollVisibilityChange(threshold: 0.5) { visible in
                                     viewModel.setVisible(post, explore: isExplore, visible: visible)
                                 }
+                                .onAppear {
+                                    if post.id == prefetchId { autoLoadMore(explore: isExplore) }
+                                }
                         }
                         if (isExplore ? viewModel.exploreCursor : viewModel.followingCursor) != nil {
-                            Button {
-                                Task { await viewModel.loadMore(explore: isExplore) }
-                            } label: {
-                                if viewModel.loadingMore { ProgressView() }
-                                else { Text(viewModel.feedErrors.contains(isExplore ? "explore" : "following") ? "Retry" : "Load more") }
+                            if viewModel.feedErrors.contains(isExplore ? "explore" : "following") && !viewModel.loadingMore {
+                                Button("Retry") {
+                                    Task { await viewModel.loadMore(explore: isExplore) }
+                                }
+                                .padding(.vertical, 16)
+                            } else {
+                                // Also a trigger, for when the list is too
+                                // short for the prefetch row to scroll in.
+                                ProgressView()
+                                    .padding(.vertical, 16)
+                                    .onAppear { autoLoadMore(explore: isExplore) }
                             }
-                            .disabled(viewModel.loadingMore)
-                            .padding(.vertical, 16)
                         } else if viewModel.feedErrors.contains(isExplore ? "explore" : "following") {
                             Button("Retry") {
                                 Task { if isExplore { await viewModel.refreshExplore() } else { await viewModel.refreshFollowing() } }

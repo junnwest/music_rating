@@ -163,6 +163,30 @@ final class ImageCache {
         return loaded
     }
 
+    /// Gets every URL into the memory tier (memory → disk → network), so a
+    /// one-shot `ImageRenderer` snapshot -- which only ever sees
+    /// `CachedImage`'s synchronous memory hit, never its `.task` -- draws
+    /// the real covers. Returns once all are in, or after `timeout`.
+    func load(_ urls: [URL], timeout: Duration = .seconds(4)) async {
+        let missing = urls.filter { self[$0] == nil }
+        guard !missing.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await withTaskGroup(of: Void.self) { inner in
+                    for url in missing {
+                        inner.addTask {
+                            if await self.image(for: url) != nil { return }
+                            if let (img, data) = await ImageCache.fetch(url) { await self.store(img, data: data, for: url) }
+                        }
+                    }
+                }
+            }
+            group.addTask { try? await Task.sleep(for: timeout) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
     /// Stores in memory immediately and on disk in the background. `data` is
     /// the original encoded bytes (jpeg/png), not a re-encode.
     func store(_ image: UIImage, data: Data, for url: URL) {

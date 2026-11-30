@@ -239,6 +239,7 @@ enum TasteCountry {
 /// "Unknown" as its own striped slot. Tapping a segment or legend entry
 /// selects it; the page then offers the ratings behind it.
 struct CountryMixView: View {
+    @Environment(\.tasteTheme) private var theme
     let data: TasteCountryMix
     var onShowRatings: ((TasteDrillBucket) -> Void)? = nil
 
@@ -267,16 +268,16 @@ struct CountryMixView: View {
     private var slices: [Slice] {
         let (shown, rest) = layout
         var out = shown.enumerated().map { i, it in
-            Slice(key: it.code, label: TasteCountry.name(it.code), count: it.count, color: TasteViz.color(i), codes: [it.code])
+            Slice(key: it.code, label: TasteCountry.name(it.code), count: it.count, color: theme.category(i), codes: [it.code])
         }
         let restCount = rest.reduce(0) { $0 + $1.count }
         if restCount > 0 {
             out.append(Slice(key: "__other", label: otherLabel(rest.count), count: restCount,
-                             color: TasteCountry.other, codes: rest.map(\.code)))
+                             color: theme.other, codes: rest.map(\.code)))
         }
         if data.unknown > 0 {
             out.append(Slice(key: "__unknown", label: String(localized: "Unknown"), count: data.unknown,
-                             color: TasteCountry.other, codes: nil))
+                             color: theme.other, codes: nil))
         }
         return out
     }
@@ -312,7 +313,7 @@ struct CountryMixView: View {
     private func sliceFor(_ key: String, in all: [Slice]) -> Slice? {
         if let s = all.first(where: { $0.key == key }) { return s }
         guard let it = layout.rest.first(where: { $0.code == key }) else { return nil }
-        return Slice(key: it.code, label: TasteCountry.name(it.code), count: it.count, color: TasteCountry.other, codes: [it.code])
+        return Slice(key: it.code, label: TasteCountry.name(it.code), count: it.count, color: theme.other, codes: [it.code])
     }
 
     private func bar(_ all: [Slice]) -> some View {
@@ -372,9 +373,9 @@ struct CountryMixView: View {
                         .frame(width: 10, height: 10)
                         Text(s.label)
                             .font(.jakarta(12, weight: .semibold))
-                            .foregroundStyle(Color.sjInk)
+                            .foregroundStyle(theme.ink)
                             .underline(s.key == "__other" || selected == s.key, pattern: s.key == "__other" ? .dot : .solid)
-                        Text(pctLabel(s.count)).font(.jakarta(12)).monospacedDigit().foregroundStyle(Color.sjMuted)
+                        Text(pctLabel(s.count)).font(.jakarta(12)).monospacedDigit().foregroundStyle(theme.muted)
                     }
                 }
                 .buttonStyle(.plain)
@@ -390,9 +391,9 @@ struct CountryMixView: View {
                     HStack(spacing: 4) {
                         Text(TasteCountry.name(it.code)).lineLimit(1)
                             .underline(selected == it.code)
-                            .foregroundStyle(selected == it.code ? Color.sjInk : Color.sjMuted)
+                            .foregroundStyle(selected == it.code ? theme.ink : theme.muted)
                         Spacer(minLength: 2)
-                        Text(pctLabel(it.count)).monospacedDigit().foregroundStyle(Color.sjMuted)
+                        Text(pctLabel(it.count)).monospacedDigit().foregroundStyle(theme.muted)
                     }
                     .font(.jakarta(11.5))
                 }
@@ -400,7 +401,7 @@ struct CountryMixView: View {
             }
         }
         .padding(.leading, 14)
-        .overlay(alignment: .leading) { Rectangle().fill(Color.sjBorder).frame(width: 1) }
+        .overlay(alignment: .leading) { Rectangle().fill(theme.line).frame(width: 1) }
         .transition(.opacity)
     }
 }

@@ -152,6 +152,22 @@ enum InstagramShare {
         return true
     }
 
+    /// A finished full-screen Story (1080×1920) as the background image,
+    /// with no sticker -- the pasteboard contract allows a background on its
+    /// own. Used by the Taste tab's section cards.
+    @discardableResult
+    static func shareToInstagramStories(fullScreenImage image: UIImage) -> Bool {
+        guard canShareToInstagramStories(), let appId = Config.instagramFacebookAppID,
+              let jpeg = image.jpegData(compressionQuality: 0.92) else { return false }
+        UIPasteboard.general.setItems([[
+            "com.instagram.sharedSticker.backgroundImage": jpeg,
+            "com.instagram.sharedSticker.appID": appId,
+        ]], options: [.expirationDate: Date().addingTimeInterval(60 * 5)])
+        guard let url = URL(string: "instagram-stories://share?source_application=\(appId)") else { return false }
+        UIApplication.shared.open(url)
+        return true
+    }
+
     /// Hands a video + sticker overlay to Instagram's Reels composer — same
     /// pasteboard contract as Stories on a different scheme. Reels are
     /// video-only by API design (no color/image background keys exist), so

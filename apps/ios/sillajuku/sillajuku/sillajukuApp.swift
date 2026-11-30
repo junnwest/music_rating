@@ -290,14 +290,11 @@ struct RootView: View {
 /// disconnected device (this auth check needs network for anything beyond a
 /// cached signed-out state) would otherwise sit on a blank screen
 /// indefinitely with no explanation.
-/// Static, not animated -- per user request, the breathing logo and the
-/// progress percentage/gauge (there was never a real set of discrete steps
-/// to measure here, just one opaque wait for Supabase's first auth event)
-/// were both removed in favor of the same calm, motionless treatment
-/// `AuthView`'s sign-up screen already uses: flower + wordmark centered
-/// over a cream canvas, with two oversized, low-opacity flowers watermarked
-/// into the corners. The no-internet notice stays -- it's real state, not
-/// decoration, and needs no animation to communicate it.
+/// Minimal, per user request (2026-11-29): just the flower, centered on the
+/// cream canvas -- no wordmark, no corner watermark flowers, no animation.
+/// Same flower size/position as MainTabView's AppLoadingView, which follows
+/// this screen on a cold launch, so the hand-off between them is invisible.
+/// The no-internet notice stays -- it's real state, not decoration.
 private struct LaunchLoadingView: View {
     private let networkMonitor = NetworkMonitor.shared
 
@@ -305,49 +302,22 @@ private struct LaunchLoadingView: View {
         ZStack {
             Color.sjCream.ignoresSafeArea()
 
-            // Decorative flowers -- same positions/sizes as AuthView's,
-            // ignoresSafeArea so geo covers the full screen (no .clipped()
-            // needed, physical screen edges handle it).
-            GeometryReader { geo in
-                let topFlowerSize = geo.size.width * 1.4
-                Image("logo-flower")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: topFlowerSize)
-                    .opacity(0.09)
-                    .position(x: geo.size.width * 0.82, y: geo.size.width * 0.22 + topFlowerSize * 0.5 - geo.size.width * 0.3)
+            Image("logo-flower")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 152, height: 152)
 
-                Image("logo-flower")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: geo.size.width)
-                    .opacity(0.09)
-                    .position(x: geo.size.width * 0.18, y: geo.size.height - geo.size.width * 0.22)
-            }
-            .ignoresSafeArea()
-
-            VStack(spacing: 18) {
-                Image("logo-flower")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 152, height: 152)
-
-                Image("logo-text")
-                    .resizable()
-                    .renderingMode(.template)
-                    .scaledToFit()
-                    .frame(height: 16)
-                    .foregroundStyle(Color.sjInk)
-
-                if !networkMonitor.isConnected {
-                    disconnectedNotice.transition(.opacity)
-                }
+            // Below the flower without moving it, so the flower stays at the
+            // exact spot AppLoadingView draws it.
+            if !networkMonitor.isConnected {
+                disconnectedNotice
+                    .offset(y: 76 + 40)
+                    .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.25), value: networkMonitor.isConnected)
-        // Same reasoning as MainTabView's AppLoadingView: forced light so the
-        // wordmark stays legible against the cream background regardless of
-        // system/app dark mode.
+        // Forced light so the notice text stays legible against the cream
+        // background regardless of system/app dark mode.
         .colorScheme(.light)
     }
 
