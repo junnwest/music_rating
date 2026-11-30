@@ -166,6 +166,8 @@ export default function ProfileView({ username }: { username?: string }) {
   const [followingCount, setFollowingCount] = useState(0);
   // 'requested' = a pending follow request to a private account.
   const [followState, setFollowState] = useState<'none' | 'requested' | 'following'>('none');
+  /** They follow you: an unfollowed button reads "Follow back" (Instagram). */
+  const [followsYou, setFollowsYou] = useState(false);
   const [isPrivate, setIsPrivate] = useState(false);
   // Post notifications for this account (activity_subscriptions, migration
   // 20261017000000) — only offered while following.
@@ -328,6 +330,7 @@ export default function ProfileView({ username }: { username?: string }) {
     setFollowingCount(Number(fs?.following_count ?? 0));
     setRatedTotal(fs ? Number(fs.ratings_count) : null);
     setFollowState(fs?.is_following ? 'following' : fs?.is_requested ? 'requested' : 'none');
+    setFollowsYou(!isSelf && !!fs?.follows_you);
     setIsPrivate(!!fs?.is_private);
     setCanView(visible);
 
@@ -803,9 +806,11 @@ export default function ProfileView({ username }: { username?: string }) {
                   ? t('sj.common.followingBtn')
                   : followState === 'requested'
                     ? t('sj.common.requestedBtn')
-                    : isPrivate
-                      ? t('sj.common.requestBtn')
-                      : t('sj.common.followBtn')}
+                    : followsYou
+                      ? t('sj.common.followBackBtn')
+                      : isPrivate
+                        ? t('sj.common.requestBtn')
+                        : t('sj.common.followBtn')}
               </button>
             )}
             {!isBlocked && followState === 'following' && (

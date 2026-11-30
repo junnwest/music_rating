@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Bell, LogOut, Settings, User } from 'lucide-react';
+import { Bell, ChevronRight, LogOut, Settings, User } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { useLanguage } from '../../lib/i18n';
 import { useSession } from './SessionContext';
@@ -11,8 +11,10 @@ import { Skeleton } from './Loading';
 import {
   NOTIFICATION_SELECT,
   NotificationRow,
+  followActorIds,
   type NotificationEntry,
 } from './notifications';
+import { FollowRelationsProvider, useFollowRelations } from './followRelations';
 
 /** Generic click-outside/Esc-dismissable anchored panel. */
 function usePopover() {
@@ -40,7 +42,20 @@ function usePopover() {
  * Bell → notifications popover (recent 8, marks read on open, View all →
  * /notifications). Desktop-grade glanceability instead of a full page turn.
  */
-export function NotificationsBell({
+// The provider wraps the whole bell, not just the panel: its unfollow / error dialogs are
+// portaled outside the panel, so clicking one closes the panel (see followRelations.tsx).
+export function NotificationsBell(props: {
+  hasUnread: boolean;
+  variant?: 'bar' | 'sidebar';
+}) {
+  return (
+    <FollowRelationsProvider>
+      <NotificationsBellInner {...props} />
+    </FollowRelationsProvider>
+  );
+}
+
+function NotificationsBellInner({
   hasUnread,
   variant = 'bar',
 }: {
@@ -51,25 +66,33 @@ export function NotificationsBell({
   const { t, lang } = useLanguage();
   const { userId, refreshProfile } = useSession();
   const { open, setOpen, ref } = usePopover();
+  const follow = useFollowRelations();
   const [items, setItems] = useState<NotificationEntry[] | null>(null);
+  const [requestCount, setRequestCount] = useState(0);
   const panelPos =
     variant === 'sidebar' ? 'left-0 bottom-full mb-2' : 'right-0 top-11';
 
   const loadAndMarkRead = useCallback(async () => {
     if (!supabase || !userId) return;
-    const { data } = await supabase
-      .from('notifications')
-      .select(NOTIFICATION_SELECT)
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false })
-      .limit(8);
-    setItems((data as unknown as NotificationEntry[] | null) ?? []);
+    const [{ data }, { count }] = await Promise.all([
+      supabase
+        .from('notifications')
+        .select(NOTIFICATION_SELECT)
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(8),
+      supabase.from('follow_requests').select('requester_id', { count: 'exact', head: true }).eq('target_id', userId),
+    ]);
+    const rows = (data as unknown as NotificationEntry[] | null) ?? [];
+    await follow?.load(followActorIds(rows));
+    setItems(rows);
+    setRequestCount(count ?? 0);
     await supabase
       .from('profiles')
       .update({ notifications_last_seen_at: new Date().toISOString() })
       .eq('id', userId);
     refreshProfile();
-  }, [userId, refreshProfile]);
+  }, [userId, refreshProfile, follow]);
 
   // Signed out → plain link to the page (which shows its own empty state)
   if (!userId) {
@@ -110,6 +133,17 @@ export function NotificationsBell({
           <p className="px-3.5 pt-3 pb-2 text-[13px] font-bold text-ink">
             {t('sj.nav.notifications')}
           </p>
+          {items !== null && requestCount > 0 && (
+            <Link
+              href="/notifications?requests=1"
+              onClick={() => setOpen(false)}
+              className="flex items-center gap-2 px-3.5 py-2.5 border-t border-divider text-[13px] font-semibold text-ink hover:bg-page/60 transition"
+            >
+              <span className="flex-1">{t('sj.notifications.followRequestsTitle')}</span>
+              <span className="text-[12px] font-semibold text-muted">{requestCount}</span>
+              <ChevronRight size={14} className="text-muted" />
+            </Link>
+          )}
           {items === null ? (
             <div className="px-3.5 pb-3 space-y-2" aria-hidden>
               {Array.from({ length: 3 }).map((_, i) => (

@@ -34,6 +34,24 @@ export async function POST(req: NextRequest) {
 
   if (!recipient?.push_token) return NextResponse.json({ ok: false, reason: 'No push token' });
 
+  // Follows and follow requests: at most one push per person per 24 h (migration 20261129000000),
+  // so follow-unfollow or request-cancel loops can't spam someone. The notification row itself
+  // still appears. If the log table isn't there yet, the lookup errors and the push goes out.
+  if ((notification.type === 'follow' || notification.type === 'follow_request') && notification.actor_id) {
+    const { data: last } = await supabase
+      .from('follow_push_log')
+      .select('pushed_at')
+      .eq('user_id', notification.user_id)
+      .eq('actor_id', notification.actor_id)
+      .maybeSingle();
+    if (last && Date.now() - new Date(last.pushed_at).getTime() < 24 * 60 * 60 * 1000) {
+      return NextResponse.json({ ok: false, reason: 'Follow push cooldown' });
+    }
+    await supabase
+      .from('follow_push_log')
+      .upsert({ user_id: notification.user_id, actor_id: notification.actor_id, pushed_at: new Date().toISOString() });
+  }
+
   const { data: actor } = notification.actor_id
     ? await supabase.from('profiles').select('username').eq('id', notification.actor_id).maybeSingle()
     : { data: null };

@@ -96,6 +96,8 @@ final class UserProfileViewModel {
     private(set) var ratingsCount   = 0
     private(set) var followState: FollowState = .none
     private(set) var isPrivate = false
+    /// They follow you: an unfollowed button reads "Follow back" (Instagram).
+    private(set) var followsYou = false
     private(set) var isDeactivated = false
     var isFollowing: Bool { followState == .following }
     private(set) var isBlocked   = false
@@ -138,6 +140,7 @@ final class UserProfileViewModel {
         ratingsCount   = status?.ratingsCount ?? 0
         followState    = status?.state ?? .none
         isPrivate      = status?.isPrivate ?? false
+        followsYou     = status?.followsYou ?? false
         isDeactivated  = (status?.isDeactivated ?? false) && userId != currentUserId
         if isDeactivated { isLoading = false; return }
         isBlocked      = blocked
@@ -727,7 +730,7 @@ struct UserProfileView: View {
         switch vm.followState {
         case .following: return "Following"
         case .requested: return "Requested"
-        case .none:      return vm.isPrivate ? "Request" : "Follow"
+        case .none:      return vm.followsYou ? "Follow back" : (vm.isPrivate ? "Request" : "Follow")
         }
     }
 
