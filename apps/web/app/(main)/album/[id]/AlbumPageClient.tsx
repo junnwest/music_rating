@@ -158,7 +158,10 @@ export default function AlbumPageClient({ initial }: { initial: AlbumInitial | n
       setUserScore(mine?.score ?? null);
       // Keep the app-wide store in sync so every other surface for this album
       // (feed, charts, artist…) reflects edits made here, and vice-versa.
-      applyLocal(releaseGroupId, mine?.score ?? null);
+      // Only from a read that succeeded: a failed one also comes back with
+      // `data: null`, and pushing that as "known unrated" made the album show an
+      // empty flower everywhere (artist page included) for the rest of the session.
+      if (!(mineRes as { error?: unknown }).error) applyLocal(releaseGroupId, mine?.score ?? null);
       myReviewRef.current = mine?.review_text ?? null;
       setSavedReview(mine?.review_text ?? null);
       // Don't clobber in-progress typing

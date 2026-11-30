@@ -12,6 +12,7 @@ import AlbumPeek from '../../../../components/sj/AlbumPeek';
 import FlowerGlyph from '../../../../components/sj/FlowerGlyph';
 import { Skeleton, SkeletonLine, SkeletonRows } from '../../../../components/sj/Loading';
 import { useSession } from '../../../../components/sj/SessionContext';
+import { useRating, useRatings } from '../../../../components/sj/RatingsStore';
 import { supabase } from '../../../../lib/supabaseClient';
 import { albumCommunityScores } from '../../../../lib/sj/communityScores';
 import { useLanguage } from '../../../../lib/i18n';
@@ -85,6 +86,7 @@ export default function ArtistPageClient({ initial }: { initial: ArtistInitial |
   const isId = UUID_RE.test(rawId);
   const { t, lang } = useLanguage();
   const { userId } = useSession();
+  const { applyLocal } = useRatings();
   const initialAgg = initial ? aggregateScores(initial.scores) : null;
 
   const [name, setName] = useState(initial?.name ?? (isId ? '' : rawId));
@@ -221,22 +223,42 @@ export default function ArtistPageClient({ initial }: { initial: ArtistInitial |
         if (ids.length === 0) return;
         // Anonymous-scores RPC so private accounts still count; my own
         // scores are read directly.
-        const [all, myRes] = await Promise.all([
-          albumCommunityScores(ids),
-          userId
-            ? supabase!
-                .from('ratings')
-                .select('release_group_id, score')
-                .eq('user_id', userId)
-                .in('release_group_id', ids)
-            : Promise.resolve({ data: null }),
-        ]);
+        //
+        // My scores are fetched in chunks of 100 ids: a discography can be up to 500
+        // release groups (lim above), and one `.in()` over all of them builds a
+        // ~20KB URL that the API proxy rejects — the error was ignored, so a big
+        // artist's page came up with none of my scores. Same chunking as
+        // lib/feed/service.ts.
+        const myChunks: Promise<{ data: unknown; error: unknown }>[] = [];
+        if (userId) {
+          for (let i = 0; i < ids.length; i += 100) {
+            myChunks.push(
+              Promise.resolve(
+                supabase!
+                  .from('ratings')
+                  .select('release_group_id, score')
+                  .eq('user_id', userId)
+                  .in('release_group_id', ids.slice(i, i + 100)),
+              ),
+            );
+          }
+        }
+        const [all, myResults] = await Promise.all([albumCommunityScores(ids), Promise.all(myChunks)]);
         if (cancelled) return;
         const agg = aggregateScores(all);
         const mine: Record<string, number> = {};
-        for (const r of (myRes.data as { release_group_id: string; score: number | null }[] | null) ?? []) {
-          if (r.score != null) mine[r.release_group_id] = r.score;
+        for (const res of myResults) {
+          if (res.error) console.error('[artist] my ratings fetch failed', res.error);
+          for (const r of (res.data as { release_group_id: string; score: number | null }[] | null) ?? []) {
+            if (r.score != null) mine[r.release_group_id] = r.score;
+          }
         }
+        // This read is fresher than the app-wide store's sign-in snapshot (which
+        // can be missing an album, or hold a stale "unrated"), and the store is
+        // what the flower button shows. Push the scores in so flower and chip
+        // agree. Scores only: writing `null` for the rest could clobber a rating
+        // made on this page while the read was in flight.
+        for (const [id, score] of Object.entries(mine)) applyLocal(id, score);
         setReleaseScores(agg.releaseScores);
         setReleaseCounts(agg.releaseCounts);
         setMyRatings(mine);
@@ -274,7 +296,7 @@ export default function ArtistPageClient({ initial }: { initial: ArtistInitial |
     return () => {
       cancelled = true;
     };
-  }, [rawId, isId, userId, initial]);
+  }, [rawId, isId, userId, initial, applyLocal]);
 
   const communityAvg = allScores.length
     ? allScores.reduce((a, b) => a + b, 0) / allScores.length
@@ -500,9 +522,13 @@ const GROUP_LABEL: Record<GroupKey, string> = {
 };
 
 /** `release_group_type` is free-form in the catalogue; anything unrecognised
- *  lands in "Other" rather than inventing a section per stray value. */
+ *  lands in "Other" rather than inventing a section per stray value.
+ *  Mixtapes sit with Albums, as on Spotify/Apple Music (decided 2026-11-30): MusicBrainz tags
+ *  commercially released full-lengths like Coloring Book or More Life as mixtapes, and a separate
+ *  section pushed them below EPs. The row's type line still says "Mixtape". */
 function groupOf(releaseType?: string | null): GroupKey {
   const t = releaseType?.toLowerCase() ?? '';
+  if (t === 'mixtape') return 'album';
   return (GROUP_ORDER as string[]).includes(t) ? (t as GroupKey) : 'other';
 }
 
@@ -661,6 +687,10 @@ function ReleaseRow({
 }) {
   const { t } = useLanguage();
   const title = displayName(r.title, r.titleNative);
+  // Same precedence as AlbumRateButton (store first, page fetch as fallback), so
+  // the chip and the flower never disagree and both update the moment you rate.
+  const stored = useRating(r.id);
+  const mine = stored !== undefined ? stored : myScore;
   return (
     <li>
       <Link
@@ -682,7 +712,7 @@ function ReleaseRow({
           />
           <AlbumRateButton
             release={r}
-            initialScore={myScore ?? null}
+            initialScore={mine ?? null}
             size={22}
             className="absolute -bottom-1 -right-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition"
           />
@@ -694,8 +724,8 @@ function ReleaseRow({
             {yearOf(r.releaseDate) && ` · ${yearOf(r.releaseDate)}`}
           </span>
         </span>
-        {myScore != null ? (
-          <ScoreChip score={myScore} accent />
+        {mine != null ? (
+          <ScoreChip score={mine} accent />
         ) : communityScore != null ? (
           <ScoreChip score={communityScore} />
         ) : (

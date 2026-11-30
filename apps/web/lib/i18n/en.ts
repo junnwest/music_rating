@@ -389,6 +389,7 @@ const en = {
       album: 'Album',
       ep: 'EP',
       single: 'Single',
+      mixtape: 'Mixtape',
       compilation: 'Compilation',
       soundtrack: 'Soundtrack',
       release: 'Release',

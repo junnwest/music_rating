@@ -64,14 +64,23 @@ export function RatingsProvider({ children }: { children: ReactNode }) {
     }
     let cancelled = false;
     setReady(false);
+    // Start empty for this user: nothing from a previous session may leak in, and
+    // whatever lands in the map from here on was learned *during* the load (an
+    // optimistic rating, a page pushing a fresh read) — see the merge below.
+    setMap(new Map());
     (async () => {
       const next: RatingsMap = new Map();
       for (let from = 0; ; from += PAGE) {
+        // Ordered: OFFSET paging without ORDER BY has no stable row order in
+        // Postgres, so a >1000-rating user could have rows skipped between pages
+        // (and those albums showed an empty flower). (user_id, release_group_id)
+        // is unique, so this order is total.
         const { data, error } = await supabase!
           .from('ratings')
           .select('release_group_id, score')
           .eq('user_id', userId)
           .not('score', 'is', null)
+          .order('release_group_id')
           .range(from, from + PAGE - 1);
         if (error || !data) break;
         for (const r of data as { release_group_id: string; score: number | null }[]) {
@@ -80,7 +89,14 @@ export function RatingsProvider({ children }: { children: ReactNode }) {
         if (data.length < PAGE) break;
       }
       if (cancelled) return;
-      setMap(next);
+      // Merge, don't replace: anything learned while the load was in flight (a
+      // rating just made, or a page's own fresher read) is newer than this
+      // snapshot and must not be wiped by it.
+      setMap((during) => {
+        const merged = new Map(next);
+        during.forEach((v, k) => merged.set(k, v));
+        return merged;
+      });
       setReady(true);
     })();
     return () => {

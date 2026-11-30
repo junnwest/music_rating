@@ -391,6 +391,7 @@ const ko: Translations = {
       album: '정규',
       ep: 'EP',
       single: '싱글',
+      mixtape: '믹스테이프',
       compilation: '컴필레이션',
       soundtrack: '사운드트랙',
       release: '릴리스',

@@ -51,6 +51,13 @@ struct AlbumRateButton: View {
                 ratingStep: ratingStep,
                 onDelete: shown != nil ? { Task { await saveModal(nil) } } : nil
             )
+            // @State only takes `initialScore` when the view is first created. The
+            // artist page renders its rows before my ratings arrive, so on-screen rows
+            // were seeded with nil and kept an empty flower even after the score
+            // loaded (rows created later, off-screen, were fine -- hence "sometimes").
+            .onChange(of: initialScore) { _, newValue in
+                if externalScore == nil { internalShown = newValue }
+            }
             .sheet(isPresented: $modalOpen) {
                 ManualRatingSheet(release: release, existingScore: shownBinding, ratingStep: ratingStep) { s in
                     Task { await saveModal(s) }

@@ -16,6 +16,7 @@
 export type ReleaseGroupType =
   | 'album'
   | 'ep'
+  | 'mixtape'
   | 'single'
   | 'compilation'
   | 'live'

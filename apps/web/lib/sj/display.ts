@@ -69,6 +69,8 @@ export function typeLabelKey(releaseType?: string | null): string {
       return 'sj.type.album';
     case 'ep':
       return 'sj.type.ep';
+    case 'mixtape':
+      return 'sj.type.mixtape';
     case 'single':
       return 'sj.type.single';
     case 'compilation':
