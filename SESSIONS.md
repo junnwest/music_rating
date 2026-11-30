@@ -4,6 +4,49 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-11-29 (Mac, later) — Follow notifications, Instagram-style (iOS + web).**
+- **Found:** Confirm removed the row everywhere: `_notify_on_follow_request` deleted the notification when the request was deleted, and both apps dropped it locally. The approval also suppresses the "started following you" notification, so a confirmed follower left no trace at all. Other holes:
+  - No Follow back button on "started following you" rows, and profiles never said "Follow back", even though `get_follow_state.follows_you` existed.
+  - Notifications (newest 60) were the only place to answer a request, so older ones were unreachable.
+  - Failed Confirm/Delete calls were swallowed and the row hidden anyway.
+  - Request/cancel and follow/unfollow loops made duplicate rows and pushes.
+- **Migration `20261129000000_follow_notifications.sql` (✅ applied by Jun in the SQL editor 2026-11-29; `follow_push_log` confirmed live):**
+  - `respond_follow_request` inserts the follow before deleting the request, so the request's DELETE trigger sees it approved and UPDATEs the row to `follow`. It keeps the same `created_at`, so it doesn't count as unread again, and an UPDATE sends no push.
+  - Decline and cancel still delete the row. Going Public converts rows the same way instead of inserting a fresh row and push per requester.
+  - New follows and requests replace that person's older follow/request row, and a repeat `follow_accept` replaces the old one.
+  - New trigger `trg_clear_follow_notice` removes "started following you" when they unfollow.
+  - New table `follow_push_log` (RLS, no policies).
+  - One-time cleanup: duplicate follow rows (keeps the newest) and follow rows from people who no longer follow you.
+  - Tested with PGlite in the scratchpad: 10 scenarios.
+- **Push** (`app/api/push/send-webhook`): follow and follow_request pushes are limited to one per person per 24 h via `follow_push_log`. If the table is missing, the push still goes out.
+- **iOS:**
+  - `Services/FollowRelations.swift`: shared follow state per person, answered requests, `FollowRowButton` and `FollowRequestButtons`.
+  - `FollowService.relationships(with:)` batch-loads follow state for all rows in four queries. `respond` returns success.
+  - `NotificationsView`:
+    - "Follow requests" header opens the new `FollowRequestsView`; answered rows stay there, with confirmed ones converted.
+    - Per-screen unfollow confirmation and error alert (`FollowRowActions`).
+    - `NotificationRow` takes a trailing view.
+  - `UserProfileView` says "Follow back" when `followsYou`.
+  - Five new ko strings.
+- **Web:**
+  - `components/sj/followRelations.tsx`: provider, `FollowRowButton`, unfollow and error modals.
+  - `NotificationRow` uses the provider.
+  - The notifications page has an expandable "Follow requests" section; `?requests=1` opens it.
+  - The header popover is wrapped in the provider at the bell level, so its portaled dialogs survive the panel closing. It also gets a "Follow requests · n" link.
+  - `ProfileView` says "Follow back".
+  - New i18n keys `sj.common.followBackBtn`/`ok` and `sj.notifications.followRequestsTitle`/`followRequestsMore`/`actionFailed`.
+- **Checked:** iOS simulator build succeeds; web `tsc`, eslint and `next build` are clean. Not tried on the iPhone or signed in on web.
+- **Shipped:** committed and pushed with the rest of the pending local work (11-06 Taste redesign, 11-07 search fixes + `pipeline.ts`, web home auto-load, loading screens). iOS build 31 → **32** (1.1); Jun archives and uploads from Xcode.
+
+---
+
+**2026-11-29 (Mac) — iOS loading screens: flower only.**
+- User ask: "make it minimal flower logo only." `LaunchLoadingView` (`sillajukuApp.swift`, waits for the first auth event) and `AppLoadingView` (`MainTabView.swift`, waits for Home) both drop the `logo-text` wordmark and the two 0.09-opacity corner flowers. What's left is a 152 pt `logo-flower` centered on `sjCream`, forced light.
+- Both now center the flower exactly. Before, the VStack with the wordmark nudged it up by 15 or 17 pt, a different amount on each screen. The no-internet notice is overlaid below the flower with an offset, so it doesn't move the flower.
+- Simulator build succeeds. Pushed 11-29; in build 32.
+
+---
+
 **2026-11-24 — Vercel costs.**
 
 - **Receipt:** Oct 30–Nov 24, $100 subtotal + 15% Chicago lease tax = $115, billed mid-cycle on top of the $20 Pro plan (its $20 credit was used up). Observability Events $69.28 (65.9M), Fast Origin Transfer $16.44 (88 GB), Fluid CPU + memory $7.99, Function Invocations $2.03 (4.8M, ~190k/day with ~30 real users, so crawlers), ISR reads/writes $2.85, the rest under $1.
@@ -105,6 +148,37 @@ Historical record of shipped features and session notes. Not needed at conversat
 ---
 
 **2026-11-09 (Windows) — Housekeeping: uncommitted work committed and pushed.** No app changes this session (it was spent on Instagram reels, outside this repo). Committed what had been sitting uncommitted on Windows: `1722be4` (iOS `sillajuku://open` early return, from 11-05) and `7aecb8d` (10-12 catalogue clean-up code: `release_group_mbid_aliases` migration, `repair-empty-release-groups.ts`, `mb-ingest`/`mb-client`/`dedup-by-duration`/cover/audit script changes, plus docs). The one-off dumps in `apps/web/scripts/data/` and `apps/ios/AppStoreScreenshots/samples/` were left uncommitted on purpose. Pipeline still running (restarted 11-04) with its watchdog; next health check due 2026-11-11.
+
+---
+
+**2026-11-07 (Mac) — Search: "hero family of the year" found nothing; artist added, partial misses logged, song albums promoted (not committed).**
+
+- **Cause: a catalog gap, not song search.** Family of the Year wasn't in the catalog at all (no artist, no Loma Vista, no "Hero"). Song search works for "title + artist" when the song exists (control: "hype boy newjeans" → Hype Boy). The artist search returned only loose matches (Sly & the Family Stone, The Carter Family, Hyro the Hero, …), so iOS didn't count it as a miss (it logged only when albums, artists and songs were ALL empty) and the pipeline never heard about it.
+- **Added the artist:** `npm run mb:ingest:one -- --name="Family of the Year"` (MBID `1a4931bc-5c9a-4ddc-88d9-948566c5e370`) → 14 release groups, 89 recordings. Three albums had no cover (Loma Vista, Family of the Year, Goodbye Sunshine, Hello Nighttime); filled from Cover Art Archive at the release-group level by a scratch script (guarded `cover_url is null`). The catalog-wide `backfill-rg-covers-all.ts` has no per-artist filter, so it wasn't used.
+- **Partial misses (iOS + pipeline):** `SearchView.search()` now also logs `type: ios_search_partial` (db_count = artist count) when no album or song matched but artists did, after the query has settled 1.5s (no row per half-typed prefix). `scripts/pipeline.ts` `tryMisses` resolves these through `artistSpanOf`: runs of ≥2 words from either end of the query, longest first, accepted only if held as an artist or EXACTLY an MB artist name/alias ("hero family of the year" → "family of the year"); otherwise marked done. Guard because `resolveArtist` falls back to fuzzy matches, so resolving the whole query could queue the wrong artist. ⚠ **Restart the pipeline on Windows before build 31 reaches users**: the running process has the old code, which would resolve a partial miss's whole query fuzzily. Pipeline status run after the change (logged in PIPELINE_CHECKS).
+- **Song albums under Albums (iOS):** for "song + artist" hits (`search_songs_title_artist`), every album the song appears on moves to the top of Albums (albums, then EPs, then singles; max 6), fetched from `release_groups`. For this query: Loma Vista, Our Songbook, Through the Trees, Hero (single). Title-only song matches don't touch Albums. Albums update after the song lookup lands (up to the 2s song timeout).
+- **Not changed:** the web `/search` page records no search misses at all (only `/api/search`, which the page doesn't call), and doesn't promote song albums. Flagged, not touched.
+- Web `tsc` clean apart from the existing taste-map d3 errors; iOS installed on the iPhone.
+
+---
+
+**2026-11-06 (Mac, later) — iOS Taste tab: grainy gradient on every page (not committed).**
+
+- After Apple Music Replay / YouTube Recap references (Jun's pick: iOS first, every page, colors from taste, vivid). New `Components/TasteGrainBackground.swift`: a 3×3 `MeshGradient` with a tiled 256px monochrome noise overlay (`.overlay` blend, 0.38 light / 0.24 dark). Behind every page in `TasteReportView`. Replaces the hero-only aurora and the page-2 "seam" fade that patched it.
+- **First pass was "too vivid and various"** (three spread hues per report at OKLCh C 0.2, shifting every page). **Now simpler:** one base tint from the top world's hue on the score Spectrum (`Spectrum.hue(score:)`, new; L 0.84 / C 0.09, deepened from 0.90 / 0.05 after "the light version is too white"), a deeper tint of it on one side (L 0.78 / C 0.13), and one glow 35° along the hue wheel on the other (L 0.74 / C 0.16), alternating sides per page. Top and bottom rows are always the base, so pages join seamlessly. Dark: L 0.24 base / 0.42 glow. Grain 0.30 light / 0.22 dark. Yellow-greens (95–140°) nudged to amber/green. Most users' top worlds score 3–4, so most reports come out blue (see "No green" below).
+- **Text:** page numbers, leads and hero labels moved from `sjBlue`/`sjMuted` to `sjInk` at 55–72% opacity, so they read on any hue. Charts, stat tiles and share cards unchanged (share cards stay white).
+- **Elements restyled to match the background (`TasteTheme`, in `TasteGrainBackground.swift`)**, injected as `\.tasteTheme` from `TasteReportView`. Jun's picks: single-hue scores and frosted cards. Ink and muted text are tinted with the page hue. Lines are ink at 13–16%. Cards are translucent white 45% light / black 22% dark with a hairline. `accent` (deep page hue) replaces `sjBlue` in bars, your dot, gauge, peak month and page dots. Below-average year bars use `accentSoft` instead of the red. Score bars, the ramp legend, the #1 album badge and the taste-map world bars go pale→deep in the page hue (the app-wide red→blue Spectrum stays everywhere else). Country/scene slices are shades of the two page hues. Covers the components in `TasteView.swift` plus `TasteMapView`/`MapRow` and `CountryMixView`; the map's album sheet, the drill-down sheet and the lock screen are unchanged (they aren't on the gradient). **Share cards** now use the grain gradient instead of white, in the same light/dark mode as the content's colors.
+- **Data colors deepened** after "green doesn't stand out from the greenish background": on a teal page the same-hue bars sat too close to the background's lightness, so low scores and below-average bars vanished. Light: `accent` L 0.46→0.36, `accentSoft` 0.72→0.58, score ramp 0.86–0.44 → 0.66–0.32. Dark: `accentSoft` 0.55→0.62, ramp 0.40–0.82 → 0.52–0.84.
+- **No green on the Taste pages** (Jun: "just don't use green"). `TasteGrainPalette` moves any hue in OKLCh 95–210° (yellow-green through teal) to amber 75° (below 150°) or blue 228°; the accent hue goes 35° the other way if +35° lands in green. Most users (top world ≈ 3.8 → teal 196°) now get sky blue with a violet glow; lower scorers get amber with coral.
+- **Middle cleared to white** (Jun: "too low contrast... clear the middleground using white"). The mesh's middle column is white top to bottom (top/bottom points a near-white tint, L 0.97); color only at the sides. Dark: near-black tint (L 0.16). Light-mode card hairline is now ink at 9% (the white one vanished on white), card fill white 55%. A center-only white spot was tried in the mockup and rejected as too small.
+- **Mesh replaced by edge glows** (Jun: white middle column "too vertical, make it more natural, colors on the edge with some randomness"). Now a white field (dark: near-black) with soft radial glows centered just off the page edges: 1–2 on each seam (seeded by seam index, so they continue across the page break) and up to one per side (seeded by page). Radius 0.34–0.6 page widths; colors pick from the palette's base/edge/accent. SplitMix64, so placement is stable across launches.
+- **Hero page gets more color** (Jun): page 0 adds four larger fixed-seed glows (top-left, top-right, both sides, radius 0.5–0.74). Its bottom seam is unchanged, so the swipe to page 2 still lines up.
+- Tuned offline with a macOS ImageRenderer prototype (two sample users × light/dark). Simulator build compiles. **Not seen on a device yet**, in particular how the charts (Spectrum-colored bars, taste map, standings) sit on the vivid pages.
+- **Share cards made for Instagram Stories** (Jun: pages that scroll or swipe didn't fit in one shared picture). `TasteShareCard` is now a fixed 320×568 (9:16, the Story's own shape; the share sheet sizes the sticker to 78% of the canvas, so it fills 78% of the Story height too), with the content filling whatever the title leaves instead of a fixed 420pt clip. Under `isTasteShareSnapshot`, pages whose live view scrolls or swipes get a compact layout that shows everything: **taste map** — every world (≤10) in short rows (small cover, name, share %, bar, score pill), always at the world level; **#1 album** — every tied album (≤12) in a grid (2 columns with title + artist up to 4 albums, 3 with titles up to 9, 4 without titles beyond) instead of the swiping ring; **you vs the community** — a table, one line per world (name, dumbbell, signed gap) under one 1–5 axis, in one frosted card, max 10 rows with "+N more" (new string, ko "외 %d개"); **where your music comes from** — canon reach is a 116pt gauge with its sentence beside it. The hero share card spreads its headline/stats over the tall card. Stat tiles drop the (i) button in a share. Also fixed: the canon gauge exported as an empty ring (its fill animates in `onAppear`, which hadn't run when ImageRenderer drew). (Superseded the same evening by the full-screen version below.)
+- **Taste shares are full screen, not a sticker** (Jun). `SharePreviewSheet.init(fullScreen:)` (was `init(card:)`; the Taste tab was its only caller): the card *is* the whole Story, so no background picker, no drag/pinch, and no "Share as Instagram Post" (a 9:16 card would be cropped to 4:5). It renders at exactly 1080×1920 (scale = 1080 / card width) and goes to Instagram as `backgroundImage` with no sticker (new `InstagramShare.shareToInstagramStories(fullScreenImage:)`). Save/More export the same image. `TasteShareCard` is now a full-bleed 360×640 pt card on the page gradient (no rounded corners; layout constants in `TasteShareLayout`): logo at the top, then number + title (22pt), then the content, 312pt wide. Top 64pt and bottom 60pt are kept clear for Instagram's profile row and reply bar. #1 album grid covers capped at 136pt. Installed on the iPhone (not launched: phone locked).
+- **Fixed: taste map covers blank in the share** (Jun). A share picture is one `ImageRenderer` pass, and `CachedImage` only shows a cover there if it's already in the memory cache (its `.task` disk/network load never runs). New `ImageCache.load(_:timeout:)` pulls a list of URLs into memory (memory → disk → network, 4s cap). `SharePreviewSheet(covers:fullScreen:)` awaits it before drawing; `TastePageChrome.shareCovers` passes the map's world covers (`TasteMapView.shareCoverURLs`, thumbnail URLs) and the #1 albums' covers. The map's share rows also use `CachedImage` directly at a fixed size instead of `CoverImage`'s `GeometryReader` wrapper. Installed and launched on the iPhone; not yet confirmed.
+- Build number bumped 30 → 31, then version 1.0 → 1.1 (2026-11-07: the upload was rejected because 1.0 is already approved and its version train is closed). Sentry "no dSYM for Sentry.framework" on upload is a warning, not a blocker.
+- **Home feed loads more on its own (iOS + web)** instead of a "Load more" button (Jun asked why it was a button: no recorded reason, it came in with the 2026-09-28 feed rebuild). iOS `HomeView.feedList`: the next page starts when the third-last post appears, plus a spinner row at the end that also triggers (for short lists). Web `app/(main)/page.tsx`: new `AutoLoadSentinel` (IntersectionObserver, 150% bottom margin, re-armed per page so a short page still chains). Both: after a failed load, a Retry button replaces auto-loading so it doesn't refire on every scroll; "You're all caught up" and the Following footer are unchanged. The `loadMore` strings stay (used elsewhere on web; stale in the iOS catalog). Web `tsc`/eslint clean apart from the existing taste-map d3 errors; iOS installed on the iPhone.
 
 ---
 
