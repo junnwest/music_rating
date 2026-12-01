@@ -38,7 +38,7 @@
  * cleanly: stale 'processing' rows are reset to 'pending' on startup.
  */
 
-import { getDB, resolveArtist, ingestArtist, nextCheckAt, HeavilyFeaturedError, type DB } from './mb-ingest';
+import { getDB, resolveArtist, ingestArtist, nextCheckAt, HeavilyFeaturedError, healArtistNames, RECENT_DAYS, type DB } from './mb-ingest';
 import { normalizeStr } from './itunes-ingest-core';
 import { embedReleaseGroupsBatch, embeddingsEnabled } from './mb-enrich';
 import { listenBrainzTopUp } from './mb-discover';
@@ -48,7 +48,9 @@ import { gapfillGroups, gapfillSkippedArtists, MigrationNeeded } from './mb-gapf
 import { runDeezerFallback, pickArtistBridged, ingestDeezerArtist } from './mb-deezer-fallback';
 import { searchArtists as dzSearchArtists } from './deezer-client';
 import { ItunesBlockedError, resetBlock, itunesBlocked } from './itunes-client';
-import { mbLastActivityAt, countArtistReleaseGroups, MbUnavailableError } from './mb-client';
+import { mbLastActivityAt, countArtistReleaseGroups, getArtist, MbUnavailableError } from './mb-client';
+// Countries whose artists normally have a native-script name (Hangul / kana-kanji / hanzi).
+const NATIVE_NAME_COUNTRIES = new Set(['KR', 'KP', 'JP', 'CN', 'TW', 'HK']);
 import { SEED } from './seed-artists';
 import { scanArtistRecency, type RecencyArtist } from './discover-itunes-recency';
 import { scanArtistRecencySpotify, type RecencyArtist as RecencyArtistSpotify } from './discover-spotify-recency';
@@ -170,6 +172,18 @@ const RECENCY_POLL_MS   = envInt('RECENCY_POLL_MS', 600_000);   // 10m between c
 const RECENCY_SINCE_MONTHS = envInt('RECENCY_SINCE_MONTHS', 12);
 const RECONCILE_POLL_MS = envInt('RECONCILE_POLL_MS', 86_400_000); // daily
 const RECENCY_STATE = path.resolve('scripts/pipeline-recency-state.json');
+// Tiered pass (2026-11-10). The id-cursor sweep above reaches any one artist only about once a month
+// (~70k artists at 25 per 10 min), so a new release from an artist people actually follow could sit
+// missing for weeks (asdf by 기리보이/씨잼/블랙넛, out 11-04, still absent 11-10). Before each sweep batch,
+// the lane now re-scans artists in the freshness tiers 'hot' (every RECENCY_HOT_DAYS) and 'active'
+// (every RECENCY_ACTIVE_DAYS), oldest scan first, up to RECENCY_TIER_BATCH per cycle. While that
+// backlog is large (first run: ~15k artists), cycles repeat after RECENCY_CATCHUP_MS (20s) instead of the
+// full poll interval. Last-scan times live in RECENCY_TIER_STATE ({artistId: ISO}).
+const RECENCY_HOT_DAYS    = envInt('RECENCY_HOT_DAYS', 2);
+const RECENCY_ACTIVE_DAYS = envInt('RECENCY_ACTIVE_DAYS', 7);
+const RECENCY_TIER_BATCH  = envInt('RECENCY_TIER_BATCH', 25);
+const RECENCY_CATCHUP_MS  = envInt('RECENCY_CATCHUP_MS', 20_000);
+const RECENCY_TIER_STATE = path.resolve('scripts/pipeline-recency-tier-state.json');
 
 // ── RECENCY-SPOTIFY lane: a second, independent MB-lag bridge alongside the iTunes one.
 // Added 2026-09-02 after checking 9 releases confirmed absent from BOTH MusicBrainz and
@@ -219,9 +233,20 @@ const AREA_STATE = path.resolve('scripts/pipeline-area-state.json');
    to have looked once. This lane surfaces the count; `npm run dedup:kr:apply` does the merging.
    Set DEDUP_AUTO_APPLY=1 only if you have accepted that trade. */
 const DEDUP_DETECT     = process.env.DEDUP_DETECT !== '0';
-const DEDUP_AUTO_APPLY = process.env.DEDUP_AUTO_APPLY === '1';
+// ON by default since 2026-11-24 (Jun's decision), now that detection is the measured twin rule
+// (detect-twins.ts) and every run writes a backup first. DEDUP_AUTO_APPLY=0 returns to report-only.
+const DEDUP_AUTO_APPLY = process.env.DEDUP_AUTO_APPLY !== '0';
 const DEDUP_INTERVAL_MS = envInt('DEDUP_INTERVAL_MS', 86_400_000);  // once a day
 const DEDUP_CHECK_MS    = envInt('DEDUP_CHECK_MS', 3_600_000);      // re-check the due-gate hourly
+// ── BACKFILL lane (iTunes) — old albums MB never catalogued, for artists we already hold ──
+// discover-itunes-backfill.ts was a manual tool, so gaps stayed until someone noticed: Uneducated Kid
+// had 4 of ~11 albums/EPs, J-Tong 5 of 7 (reported 2026-11-30); its own header says MB has 7 of P-Type's
+// ~35. The lane runs its resumable KR sweep (persisted cursor, iTunes-block back-off, six guards incl.
+// identity proof) in small slices: BACKFILL_BATCH artists every BACKFILL_POLL_MS, ~1,200/day, a full
+// KR pass in ~2 weeks, then it starts over. Albums/EPs only; suspects stay review-only. BACKFILL=0 off.
+const BACKFILL         = process.env.BACKFILL !== '0';
+const BACKFILL_BATCH   = envInt('BACKFILL_BATCH', 25);
+const BACKFILL_POLL_MS = envInt('BACKFILL_POLL_MS', 1_800_000);
 const DEDUP_STATE = path.resolve('scripts/pipeline-dedup-state.json');
 
 // ── NEWRELEASES lane (MB date-window sweep) — how the WHOLE catalog stays current ──
@@ -373,6 +398,37 @@ async function heldArtistByName(db: DB, query: string): Promise<{ id: string; ow
   return bestRow;
 }
 
+/**
+ * The artist inside a PARTIAL miss (`ios_search_partial`, 2026-11-07): a search where some artists
+ * came back but no album or song did -- in practice a "song + artist" query such as
+ * "hero family of the year", where the artist wasn't in the catalogue and the artist search only
+ * found loose matches ("Sly & the Family Stone"). The full query is not an artist name, and
+ * `resolveArtist` falls back to FUZZY matches when there's no exact one, so resolving it as-is
+ * could queue the wrong artist.
+ *
+ * Instead: try runs of words from either end of the query (longest first, at least two words), and
+ * accept a run only if we already hold it as an artist (→ a surfacing miss, nothing to ingest) or
+ * MusicBrainz has an artist whose name or alias is EXACTLY that run. One-word runs are skipped:
+ * "hero" or "love" exact-match some artist far too easily. Costs up to ~2 MB lookups per word.
+ */
+async function artistSpanOf(db: DB, query: string): Promise<string | null> {
+  const words = query.trim().split(/\s+/);
+  const spans: string[] = [];
+  for (let len = words.length - 1; len >= 2; len--) {
+    spans.push(words.slice(words.length - len).join(' ')); // "… family of the year": artist last
+    spans.push(words.slice(0, len).join(' '));             // "family of the year hero …": artist first
+  }
+  for (const span of spans) {
+    const held = await heldArtistByName(db, span);
+    if (held && held.own > 0) return span;
+    const r = await resolveArtist(span, null);
+    const norm = normalizeStr(span);
+    if (r.best && !r.ambiguous &&
+        (normalizeStr(r.best.name) === norm || (r.best.aliases ?? []).some(a => normalizeStr(a) === norm))) return span;
+  }
+  return null;
+}
+
 // ── FRESHNESS: re-poll artists whose next_check_at has passed for new releases ───
 // Shares the single MB worker (interleaved inside ingestLoop), since it hits MB too.
 // ingestArtist is MBID-idempotent, so a re-poll just adds any new release groups and
@@ -443,12 +499,31 @@ async function refreshArtist(db: DB, a: { id: string; name: string; mbid: string
   //
   // FAIL-SAFE IN EVERY DIRECTION: no stored count, no count returned, or the request throwing all
   // fall through to the full re-ingest. The fast path is taken only on a positive match.
+  //
+  // A COUNT CANNOT SEE A RELEASE THAT IS STILL SETTLING. The count changes when a new group appears, not
+  // when an existing group gains its full edition, tracklist or cover -- and around a release date that
+  // is exactly what happens. Reported 2026-11-16: 2hollis "Pirouette" was ingested 09-28 from its
+  // pre-order edition (2 tracks); MB later added the 16-track editions, the count never moved, and the
+  // album stayed 2 tracks with no cover. The newreleases lane already flags artists with recent groups;
+  // this makes that flag lead somewhere. An artist with a group dated in the last RECENT_DAYS (or in the
+  // future) therefore always takes the full path.
+  //
+  // NATIVE NAMES ride on the cheap path too: an East Asian artist with no native name gets one getArtist
+  // (aliases) per re-poll until MB supplies one -- see healArtistNames. Bassagong / 뱃사공, same day.
   let mbCount: number | null = null;
   try {
-    const { data: prev } = await db.from('artists').select('mb_rg_count').eq('id', a.id).maybeSingle();
-    const stored = (prev as { mb_rg_count: number | null } | null)?.mb_rg_count ?? null;
+    const { data: prev } = await db.from('artists').select('mb_rg_count, name_native, country').eq('id', a.id).maybeSingle();
+    const p = prev as { mb_rg_count: number | null; name_native: string | null; country: string | null } | null;
+    const stored = p?.mb_rg_count ?? null;
+    const since = new Date(Date.now() - RECENT_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const { count: recent } = await db.from('release_groups').select('id', { count: 'exact', head: true })
+      .eq('primary_artist_id', a.id).gte('first_release_date', since);
     mbCount = await countArtistReleaseGroups(a.mbid);
-    if (stored != null && mbCount != null && mbCount === stored) {
+    if (stored != null && mbCount != null && mbCount === stored && !recent) {
+      if (!p?.name_native && NATIVE_NAME_COUNTRIES.has(p?.country ?? '')) {
+        const detail = await getArtist(a.mbid);
+        if (detail) await healArtistNames(db, a.id, detail);
+      }
       console.log(`  [freshness] ${a.name} — no change (MB count ${mbCount}, 1 request)`);
       await beat(db, 'freshness', { status: 'running', last_active: now(), items_done: fcount, current_item: `${a.name} ·` });
       return;
@@ -542,6 +617,18 @@ async function ingestLoop(db: DB) {
         // If we hold the name WITH releases, the failure is in surfacing it, not in having it: leave
         // the catalogue alone. If we hold it EMPTY, the fix is to re-poll the row we already have
         // rather than to create another one, so un-park its freshness and let that lane do it.
+        // A partial miss ("song + artist", see artistSpanOf) is resolved through the artist name
+        // found inside it, never the whole query.
+        if (m.type === 'ios_search_partial') {
+          const span = await artistSpanOf(db, m.query);
+          if (!span) {
+            console.log(`  [misses] ${m.query} — partial miss, no exact artist name inside it`);
+            await db.from('search_misses').update({ queued_at: now() }).eq('id', m.id);
+            continue;
+          }
+          console.log(`  [misses] ${m.query} — partial miss, artist "${span}"`);
+          m.query = span;
+        }
         const held = await heldArtistByName(db, m.query);
         if (held && held.own > 0) {
           console.log(`  [misses] ${m.query} — already held with ${held.own} groups; a search-surfacing miss, not a gap`);
@@ -802,6 +889,44 @@ async function deezerLoop(db: DB) {
 function recencyCursor(): string { try { return JSON.parse(fs.readFileSync(RECENCY_STATE, 'utf8')).afterId ?? ''; } catch { return ''; } }
 function saveRecencyCursor(id: string) { try { fs.writeFileSync(RECENCY_STATE, JSON.stringify({ afterId: id })); } catch { /* best-effort */ } }
 
+// Tiered pass state + roster (see RECENCY_TIER_STATE). The roster (hot + active artists) is reloaded
+// every 6h, since freshness re-tiers artists once a day.
+type TierArtist = RecencyArtist & { ingest_priority: string };
+// File shape: { lastScan: {artistId: ISO}, needsSearch: [artistId] } (the first version stored lastScan bare).
+const tierStateFile = (() => { try { return JSON.parse(fs.readFileSync(RECENCY_TIER_STATE, 'utf8')); } catch { return {}; } })();
+let tierLastScan: Record<string, string> = tierStateFile.lastScan ?? (tierStateFile.needsSearch ? {} : tierStateFile);
+const tierNeedsSearch = new Set<string>(tierStateFile.needsSearch ?? []);
+function saveTierState() { try { fs.writeFileSync(RECENCY_TIER_STATE, JSON.stringify({ lastScan: tierLastScan, needsSearch: [...tierNeedsSearch] })); } catch { /* best-effort */ } }
+let tierRoster: TierArtist[] = [];
+let tierRosterAt = 0;
+async function loadTierRoster(db: DB): Promise<TierArtist[]> {
+  if (tierRoster.length && Date.now() - tierRosterAt < 6 * 3600_000) return tierRoster;
+  const out: TierArtist[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await db.from('artists')
+      .select('id, name, name_native, native_language, country, itunes_artist_id, ingest_priority')
+      .eq('ingest_state', 'tracks_done').in('ingest_priority', ['hot', 'active'])
+      .order('id').range(from, from + 999);
+    if (error) throw new Error(`recency tier roster: ${error.message}`);
+    out.push(...((data ?? []) as TierArtist[]));
+    if (!data || data.length < 1000) break;
+  }
+  tierRoster = out; tierRosterAt = Date.now();
+  return out;
+}
+/** Due tier artists, hot before active, never-scanned / oldest scan first. */
+function dueTierArtists(roster: TierArtist[]): TierArtist[] {
+  const nowMs = Date.now();
+  const due = roster.filter(a => {
+    const last = tierLastScan[a.id];
+    const days = a.ingest_priority === 'hot' ? RECENCY_HOT_DAYS : RECENCY_ACTIVE_DAYS;
+    return !last || nowMs - Date.parse(last) >= days * 86_400_000;
+  });
+  return due.sort((x, y) =>
+    (Number(y.ingest_priority === 'hot') - Number(x.ingest_priority === 'hot'))
+    || (tierLastScan[x.id] ?? '').localeCompare(tierLastScan[y.id] ?? ''));
+}
+
 async function recencyLoop(db: DB) {
   if (!RECENCY) { await beat(db, 'recency', { status: 'off', last_active: now() }); return; }
   let ingested = 0, scanned = 0, errs = 0;
@@ -818,9 +943,34 @@ async function recencyLoop(db: DB) {
       // that point failed the same way forever. Found 2026-09-02 while widening this lane to the
       // whole catalog; unrelated to that change, but explains why "idle (swept) · 0 ingested" had
       // been showing long before this session touched anything.
+      // Tiered pass first: hot/active artists due for a re-scan. Two phases: artists we can resolve on
+      // Apple without its search endpoint (stored id / held collections, ~3 s each) go first; the ones
+      // that need search (~30 s+ under throttling) are deferred until no cheap one is due, so a slow
+      // tail never holds up the artists we can check quickly.
+      const due = dueTierArtists(await loadTierRoster(db));
+      const cheapDue = due.filter(a => !tierNeedsSearch.has(a.id));
+      const phase: 'cheap' | 'search' = cheapDue.length ? 'cheap' : 'search';
+      const batchList = (phase === 'cheap' ? cheapDue : due).slice(0, RECENCY_TIER_BATCH);
+      let tierBatch = 0;
+      for (const a of batchList) {
+        // compilations: hot/active artists only (one extra iTunes call per scan), the artists whose
+        // label/crew compilations people actually look for. See scanCompilations.
+        const r = await scanArtistRecency(db, a, { sinceMonths: RECENCY_SINCE_MONTHS, ingest: true, country: a.country ?? undefined, cheapResolveOnly: phase === 'cheap', compilations: true });
+        scanned++; tierBatch += r.ingested; ingested += r.ingested;
+        if (r.artistId) a.itunes_artist_id = r.artistId; // also stored in the DB; saves re-resolving before the roster reloads
+        for (const g of r.gaps) console.log(`  [recency] +"${a.name}" — ${g.date} ${g.title} (tier ${a.ingest_priority})`);
+        if (phase === 'cheap' && !r.resolved) { tierNeedsSearch.add(a.id); saveTierState(); continue; } // retry in the search phase
+        tierNeedsSearch.delete(a.id);
+        tierLastScan[a.id] = now(); saveTierState();
+      }
+      if (due.length > batchList.length) { // catching up: skip the sweep batch, come back soon
+        await beat(db, 'recency', { status: 'running', last_active: now(), items_done: ingested, errors: errs, current_item: `tier catch-up (${phase}) · ${cheapDue.length} quick + ${due.length - cheapDue.length} need search · +${tierBatch} batch · ${ingested} total` });
+        await sleep(RECENCY_CATCHUP_MS); continue;
+      }
+
       const after = recencyCursor();
       let q = db.from('artists')
-        .select('id, name, name_native, native_language, country')
+        .select('id, name, name_native, native_language, country, itunes_artist_id')
         .eq('ingest_state', 'tracks_done')
         .order('id').limit(RECENCY_BATCH);
       if (after) q = q.gt('id', after);
@@ -950,6 +1100,37 @@ function dedupCursor(): number { try { return Date.parse(JSON.parse(fs.readFileS
 function saveDedupCursor() { try { fs.writeFileSync(DEDUP_STATE, JSON.stringify({ lastRunAt: now() })); } catch { /* best-effort */ } }
 
 /** Cross-language duplicate detection. Runs the standalone script so the SQL pairing stays in one place. */
+async function backfillLoop(db: DB) {
+  if (!BACKFILL || DRAIN_ONCE) { await beat(db, 'backfill', { status: BACKFILL ? 'idle (drain-only)' : 'off', last_active: now() }); return; }
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const run = promisify(execFile);
+  let ingested = 0, errs = 0;
+  for (;;) {
+    try {
+      await beat(db, 'backfill', { status: 'running', last_active: now(), current_item: `KR sweep, next ${BACKFILL_BATCH} artists` });
+      // Child process, like the dedup lane: the sweep keeps module-level iTunes block state and a
+      // cursor file, and a crash in it must not take this process down. node + tsx CLI, not npx.
+      const tsxCli = [path.resolve('node_modules/tsx/dist/cli.mjs'), path.resolve('../../node_modules/tsx/dist/cli.mjs')]
+        .find(p => fs.existsSync(p));
+      if (!tsxCli) throw new Error('tsx CLI not found — cannot run the backfill sweep');
+      const { stdout } = await run(process.execPath,
+        [tsxCli, '--env-file=.env.local', 'scripts/discover-itunes-backfill.ts', '--country=KR', '--ingest', `--limit=${BACKFILL_BATCH}`],
+        { maxBuffer: 32 << 20, windowsHide: true, timeout: 3 * 3_600_000 });
+      const m = stdout.match(/Ingested \(albums\/EPs[^)]*\): (\d+)/);
+      const n = m ? Number(m[1]) : 0;
+      ingested += n;
+      for (const line of stdout.split('\n').filter(l => /^\s+\S.*ok .*\+[1-9]/.test(l))) console.log(`  [backfill]${line}`);
+      await beat(db, 'backfill', { status: 'idle', last_active: now(), items_done: ingested, current_item: `+${n} this slice` });
+    } catch (e) {
+      errs++;
+      await beat(db, 'backfill', { status: 'error', last_active: now(), errors: errs, current_item: (e as Error).message.slice(0, 120) });
+      console.log(`  [backfill] ERROR: ${(e as Error).message.slice(0, 200)}`);
+    }
+    await sleep(BACKFILL_POLL_MS);
+  }
+}
+
 async function dedupLoop(db: DB) {
   if (!DEDUP_DETECT) { await beat(db, 'dedup', { status: 'off', last_active: now() }); return; }
   const { execFile } = await import('node:child_process');
@@ -973,15 +1154,21 @@ async function dedupLoop(db: DB) {
         path.resolve('../../node_modules/tsx/dist/cli.mjs'),
       ].find(p => fs.existsSync(p));
       if (!tsxCli) throw new Error('tsx CLI not found — cannot run the dedup scan');
-      const args = [tsxCli, '--env-file=.env.local', 'scripts/dedup-by-duration.ts',
-        '--mixed-script-only', '--cross-source-only', '--script=korean', '--tolerance=1', '--date-window=45'];
-      if (DEDUP_AUTO_APPLY) args.push('--apply');
-      const { stdout } = await run(process.execPath, args, { maxBuffer: 32 << 20, windowsHide: true });
-      const m = stdout.match(/\[dedup-duration\] (\d+) set\(s\)/);
+      // Detection uses the twin rule (detect-twins.ts / twin-match.ts), which writes a merge list and a
+      // backup; the merge itself goes through dedup-by-duration --ids-file, which moves ratings,
+      // preserves native titles and records dropped MBIDs so a re-poll can't recreate them.
+      const list = 'scripts/data/twins-to-merge.txt';
+      const { stdout } = await run(process.execPath, [tsxCli, '--env-file=.env.local', 'scripts/detect-twins.ts', `--out=${list}`],
+        { maxBuffer: 32 << 20, windowsHide: true });
+      const m = stdout.match(/\[twins\] (\d+) set\(s\)/);
       const n = m ? Number(m[1]) : 0;
+      if (n > 0 && DEDUP_AUTO_APPLY) {
+        await run(process.execPath, [tsxCli, '--env-file=.env.local', 'scripts/dedup-by-duration.ts', `--ids-file=${list}`, '--apply'],
+          { maxBuffer: 32 << 20, windowsHide: true });
+      }
       found += n;
       saveDedupCursor();   // stamp AFTER a clean scan so a mid-scan crash retries next cycle
-      console.log(`  [dedup] ${n} cross-language duplicate set(s)${DEDUP_AUTO_APPLY ? ' — MERGED' : ' — report only, run npm run dedup:kr:apply to merge'}`);
+      console.log(`  [dedup] ${n} duplicate set(s)${DEDUP_AUTO_APPLY ? ' — MERGED (backup in scripts/data/twins-backup-*.json)' : ` — report only, merge with dedup-by-duration --ids-file=${list} --apply`}`);
       await beat(db, 'dedup', { status: 'idle', last_active: now(), items_done: found, current_item: `${n} set(s) found; next in ~${Math.round(DEDUP_INTERVAL_MS / 3_600_000)}h` });
       await sleep(DEDUP_CHECK_MS);
     } catch (e) {
@@ -1182,6 +1369,7 @@ async function main() {
     supervise(db, 'recency', recencyLoop),     // iTunes — recent releases MB lacks (auto but safe)
     supervise(db, 'recency-spotify', recencySpotifyLoop), // Spotify — same job, independent circuit/cursor
     supervise(db, 'reconcile', reconcileLoop), // link source='itunes' rows to MB once it catches up
+    supervise(db, 'backfill', backfillLoop),   // iTunes — old albums/EPs MB never catalogued (KR, slow sweep)
     supervise(db, 'dedup', dedupLoop),    // cross-language duplicate detection (daily, report-only by default)
     supervise(db, 'area', areaLoop),           // MB country/area re-sweep — keeps KR coverage current (weekly)
     supervise(db, 'newreleases', newReleasesLoop), // MB date-window sweep — flags artists with actual new releases (daily)

@@ -142,7 +142,7 @@ async function main() {
   console.log(`  concurrency=${CONCURRENCY} · rate=${RATE_PER_MIN}/min · tracks=${WITH_TRACKS ? 'eager' : 'off'} · skipSingles=${SKIP_SINGLES}${SHARDS > 1 ? ` · shard=${SHARD}/${SHARDS}` : ''}\n`);
 
   const db = getDB();
-  const ctx = createIngestContext(db, { dryRun: DRY_RUN, withTracks: WITH_TRACKS, skipSingles: SKIP_SINGLES });
+  const ctx = createIngestContext(db, { dryRun: DRY_RUN, withTracks: WITH_TRACKS, skipSingles: SKIP_SINGLES, fetchTracksForTwinCheck: WITH_TRACKS ? undefined : fetchTracks });
   itunesGet = makeItunesGet({ perMin: RATE_PER_MIN, userAgent: 'sillajuku-queue-ingest/2.0' });
 
   let totalInserted = 0, totalSkipped = 0, artistsFailed = 0, artistsNoMatch = 0;

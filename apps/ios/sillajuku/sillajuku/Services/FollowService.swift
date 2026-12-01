@@ -170,7 +170,9 @@ enum FollowService {
             .execute().value) ?? []
     }
 
-    static func respond(to requesterId: UUID, accept: Bool) async {
+    /// Confirm or decline. false = the call failed (the request is still pending).
+    @discardableResult
+    static func respond(to requesterId: UUID, accept: Bool) async -> Bool {
         struct Params: Encodable {
             let pRequester: UUID; let pAccept: Bool
             enum CodingKeys: String, CodingKey { case pRequester = "p_requester"; case pAccept = "p_accept" }
@@ -181,7 +183,74 @@ enum FollowService {
                 .execute()
         } catch {
             print("FollowService.respond(\(requesterId), accept: \(accept)) failed: \(error)")
+            return false
         }
         NotificationCenter.default.post(name: .followChanged, object: nil)
+        return true
+    }
+
+    // MARK: Relationships for list rows
+
+    /// Where the current user stands with an account, for rows with a
+    /// follow button (notifications, follow requests).
+    struct Relationship: Equatable {
+        var state: FollowState
+        /// They follow you: an unfollowed button reads "Follow back".
+        var followsYou: Bool
+        var isPrivate: Bool
+    }
+
+    /// One batch of queries for many accounts, instead of a get_follow_state per row.
+    static func relationships(with ids: [UUID]) async -> [UUID: Relationship] {
+        guard let me = supabase.auth.currentUser?.id else { return [:] }
+        let idStrings = Array(Set(ids)).map(\.uuidString)
+        guard !idStrings.isEmpty else { return [:] }
+
+        struct FollowingRow: Decodable {
+            let followingId: UUID
+            enum CodingKeys: String, CodingKey { case followingId = "following_id" }
+        }
+        struct FollowerRow: Decodable {
+            let followerId: UUID
+            enum CodingKeys: String, CodingKey { case followerId = "follower_id" }
+        }
+        struct RequestRow: Decodable {
+            let targetId: UUID
+            enum CodingKeys: String, CodingKey { case targetId = "target_id" }
+        }
+        struct VisibilityRow: Decodable {
+            let id: UUID
+            let profileVisibility: String?
+            enum CodingKeys: String, CodingKey { case id; case profileVisibility = "profile_visibility" }
+        }
+
+        async let followingFetch: [FollowingRow] = (try? await supabase.from("follows")
+            .select("following_id").eq("follower_id", value: me)
+            .in("following_id", values: idStrings).execute().value) ?? []
+        async let followersFetch: [FollowerRow] = (try? await supabase.from("follows")
+            .select("follower_id").eq("following_id", value: me)
+            .in("follower_id", values: idStrings).execute().value) ?? []
+        async let requestedFetch: [RequestRow] = (try? await supabase.from("follow_requests")
+            .select("target_id").eq("requester_id", value: me)
+            .in("target_id", values: idStrings).execute().value) ?? []
+        async let visibilityFetch: [VisibilityRow] = (try? await supabase.from("profiles")
+            .select("id, profile_visibility")
+            .in("id", values: idStrings).execute().value) ?? []
+
+        let (following, followers, requested, visibility) =
+            await (followingFetch, followersFetch, requestedFetch, visibilityFetch)
+        let followingSet = Set(following.map(\.followingId))
+        let followerSet = Set(followers.map(\.followerId))
+        let requestedSet = Set(requested.map(\.targetId))
+        let privateSet = Set(visibility.filter { $0.profileVisibility == "Private" }.map(\.id))
+
+        var out: [UUID: Relationship] = [:]
+        for id in Set(ids) {
+            out[id] = Relationship(
+                state: followingSet.contains(id) ? .following : (requestedSet.contains(id) ? .requested : .none),
+                followsYou: followerSet.contains(id),
+                isPrivate: privateSet.contains(id))
+        }
+        return out
     }
 }

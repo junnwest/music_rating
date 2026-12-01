@@ -546,6 +546,8 @@ struct HomeView: View {
     // actually reaches the button.
     let ratingStep: Double
     let onOwnProfileTap: () -> Void
+    /// Owned by MainTabView so opened sillajuku.com links can push onto it.
+    @Binding var path: NavigationPath
 
     @State private var activeTab: FeedTab = .explore
     @State private var exploreScrollTrigger   = UUID()
@@ -554,7 +556,7 @@ struct HomeView: View {
     @State private var topSafeAreaInset: CGFloat = 0
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             feedContent
                 .overlay(alignment: .top) { floatingHeader }
                 .background(Color.sjCream.ignoresSafeArea())
@@ -566,10 +568,12 @@ struct HomeView: View {
             .navigationDestination(for: Release.self) { AlbumDetailView(release: $0) }
             .navigationDestination(for: ArtistDestination.self) { ArtistPageView(artist: $0) }
             .navigationDestination(for: UserProfileDestination.self) { dest in
-                UserProfileView(userId: dest.userId, initialHandle: dest.handle)
+                UserProfileView(userId: dest.userId, initialHandle: dest.handle,
+                                focusRatingId: dest.focusRatingId)
             }
             .navigationDestination(for: FindPeopleDestination.self) { _ in FindPeopleView() }
-            .navigationDestination(for: AlbumPostDestination.self) { AlbumPostDetailView(ratingId: $0.ratingId) }
+            // Only reached from an opened /mix/<id> link (MainTabView.open).
+            .navigationDestination(for: Mix.self) { MixDetailView(mix: $0) }
             // Value-based push (not `.navigationDestination(isPresented:)`) --
             // isPresented mixed with the for:-based pushes above left this
             // NavigationStack in a broken state where NotificationsView's own
@@ -763,6 +767,14 @@ struct HomeView: View {
         .background(Color.clear)
     }
 
+    /// Scroll-triggered next page. Skipped after a failed load -- the
+    /// Retry button takes over -- so a bad connection doesn't refire a
+    /// request on every scroll. `loadMore` itself skips while one is running.
+    private func autoLoadMore(explore: Bool) {
+        guard !viewModel.feedErrors.contains(explore ? "explore" : "following") else { return }
+        Task { await viewModel.loadMore(explore: explore) }
+    }
+
     @ViewBuilder
     private func feedList(posts: [FeedPost], isLoading: Bool, emptyMessage: LocalizedStringKey, scrollTrigger: UUID, isExplore: Bool) -> some View {
         if isLoading {
@@ -791,21 +803,33 @@ struct HomeView: View {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 10) {
                         Color.clear.frame(height: 0).id("feed-top")
+                        // The next page loads by itself once the third-last
+                        // post scrolls into view (was a "Load more" button,
+                        // 2026-11-06). A failed load stops there and shows
+                        // Retry instead of retrying on every scroll.
+                        let prefetchId = posts.count >= 3 ? posts[posts.count - 3].id : posts.last?.id
                         ForEach(posts) { post in
                             postCard(post, isExplore: isExplore)
                                 .onScrollVisibilityChange(threshold: 0.5) { visible in
                                     viewModel.setVisible(post, explore: isExplore, visible: visible)
                                 }
+                                .onAppear {
+                                    if post.id == prefetchId { autoLoadMore(explore: isExplore) }
+                                }
                         }
                         if (isExplore ? viewModel.exploreCursor : viewModel.followingCursor) != nil {
-                            Button {
-                                Task { await viewModel.loadMore(explore: isExplore) }
-                            } label: {
-                                if viewModel.loadingMore { ProgressView() }
-                                else { Text(viewModel.feedErrors.contains(isExplore ? "explore" : "following") ? "Retry" : "Load more") }
+                            if viewModel.feedErrors.contains(isExplore ? "explore" : "following") && !viewModel.loadingMore {
+                                Button("Retry") {
+                                    Task { await viewModel.loadMore(explore: isExplore) }
+                                }
+                                .padding(.vertical, 16)
+                            } else {
+                                // Also a trigger, for when the list is too
+                                // short for the prefetch row to scroll in.
+                                ProgressView()
+                                    .padding(.vertical, 16)
+                                    .onAppear { autoLoadMore(explore: isExplore) }
                             }
-                            .disabled(viewModel.loadingMore)
-                            .padding(.vertical, 16)
                         } else if viewModel.feedErrors.contains(isExplore ? "explore" : "following") {
                             Button("Retry") {
                                 Task { if isExplore { await viewModel.refreshExplore() } else { await viewModel.refreshFollowing() } }
@@ -1097,7 +1121,9 @@ private enum CardSheet: Identifiable {
 /// album detail page -- when set, FeedCard's ellipsis menu shows these instead
 /// of the feed actions (Add/Save/Share-link), which don't make sense there.
 struct OwnRatingMenuActions {
-    let onShare: () -> Void
+    /// Opens the Instagram story card (SharePreviewSheet). The plain link share
+    /// ("Share") is a ShareLink in the menu itself.
+    let onShareToInstagram: () -> Void
     let onEdit: () -> Void
     let onAddToMix: () -> Void
     let onEditComment: () -> Void
@@ -1262,7 +1288,19 @@ struct FeedCard: View {
 
             Menu {
                 if let own = ownRatingActions {
-                    Button { own.onShare() } label: { Label("Share", image: "icon-share") }
+                    // Two kinds of share, kept apart: a link (system share
+                    // sheet) and the Instagram story card.
+                    Section {
+                        ShareLink(
+                            item: URL(string: "https://sillajuku.com/post/\(item.id.uuidString.lowercased())")!,
+                            subject: Text(item.releases.displayTitle + " · " + item.releases.displayArtist)
+                        ) {
+                            Label("Share", image: "icon-share")
+                        }
+                        Button { own.onShareToInstagram() } label: {
+                            Label("Share to Instagram Story", image: "icon-camera")
+                        }
+                    }
                     Button { own.onEdit() } label: { Label("Edit", image: "icon-square-pen") }
                     Button { own.onAddToMix() } label: { Label("Add to Mix", image: "icon-bookmark") }
                     Button { own.onEditComment() } label: { Label("Edit Comment", image: "icon-message-square") }
@@ -1289,7 +1327,7 @@ struct FeedCard: View {
                         }
                     }
                     ShareLink(
-                        item: URL(string: "https://sillajuku.com/r/\(item.id)")!,
+                        item: URL(string: "https://sillajuku.com/post/\(item.id.uuidString.lowercased())")!,
                         subject: Text(item.releases.displayTitle + " · " + item.releases.displayArtist),
                         message: Text("Check out this rating on sillajuku")
                     ) {
@@ -1717,5 +1755,5 @@ private struct ReportSheet: View {
 }
 
 #Preview {
-    HomeView(viewModel: HomeViewModel(), scrollToTopTrigger: UUID(), ratingStep: 0.5, onOwnProfileTap: {})
+    HomeView(viewModel: HomeViewModel(), scrollToTopTrigger: UUID(), ratingStep: 0.5, onOwnProfileTap: {}, path: .constant(NavigationPath()))
 }

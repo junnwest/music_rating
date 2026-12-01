@@ -30,3 +30,25 @@ export const MB_ARTIST_OVERRIDES: Record<string, string> = {
   // MISO — KR, singer-songwriter/producer, alias "Miso" (bare "MISO" hits a Croatian + a D&B producer)
   'miso': '175f54d4-250b-435e-a522-60f2dde15401',
 };
+
+/**
+ * MusicBrainz release groups that MB credits to the WRONG artist, so ingesting them would put another
+ * act's record on one of our artist pages. MB is a source, not ground truth: these are cases where
+ * published discographies (namu.wiki, Wikipedia, label pages) contradict it. mb-ingest skips them on
+ * every ingest and re-poll. Each entry: who MB credits, who actually made it, and the evidence.
+ * Removing an entry lets the next re-poll re-ingest it. Better still, fix the credit on MusicBrainz
+ * itself, then remove it from here.
+ */
+export const MB_REJECTED_RELEASE_GROUPS: Record<string, string> = {
+  // "Detergent Hymns" (2015): MB credits Swings the Korean rapper (b24471a9…). It's the debut of
+  // Swings, a Washington, D.C. trio (Quiet Year Records / Exploding in Sound; Stereogum 2015).
+  // Absent from namu.wiki and Wikipedia discographies of the rapper. Found 2026-11-24.
+  'b781262e-594c-4c9f-96b2-26d9b30c57bb': 'Swings (KR rapper) ← D.C. band Swings',
+  // "Unreleased Joints" Vol. 1/4/5/6 (2004): MB has them as Official EPs ([no label], no barcode), but
+  // Discogs lists all six volumes as 12" "Unofficial Release", "Not On Label", cat. KAN-001…006
+  // (discogs.com/release/1716654 etc.): fan-pressed white-label vinyl, not Kanye releases. Found 2026-11-30.
+  'd81cb777-8224-4258-a3b2-b9e8ee1861e3': 'Ye ← unofficial white-label vinyl (Unreleased Joints Vol. 1)',
+  '387a45c4-bb95-3bda-bd88-737598846690': 'Ye ← unofficial white-label vinyl (Unreleased Joints Vol. 4)',
+  '4c4fec13-4eab-45e5-84fa-4254ab89d2c4': 'Ye ← unofficial white-label vinyl (Unreleased Joints Vol. 5)',
+  '3b82f373-1543-4b4f-a400-ca2101659508': 'Ye ← unofficial white-label vinyl (Unreleased Joints Vol. 6)',
+};

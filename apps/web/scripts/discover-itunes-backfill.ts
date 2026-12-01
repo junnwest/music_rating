@@ -47,9 +47,10 @@ import {
   type AlbumInput, type DB,
 } from './itunes-ingest-core';
 import {
-  searchAlbum, searchArtist, fetchDiscography, fetchAlbumTracks, ItunesBlockedError, resetBlock,
+  searchAlbum, searchArtist, fetchRecentDiscography, fetchAlbumTracks, ItunesBlockedError, resetBlock,
   type ItunesAlbum,
 } from './itunes-client';
+import { isJointCredit } from './discover-itunes-recency';
 
 // ── Strong key: releaseGroupKey (strips deluxe/remaster/…) PLUS iTunes release-type suffixes. ──
 // "2 Years, Pt. 1 - Single" → "2 years pt 1"; "MY WORLD - The 3rd Mini Album - EP" → "my world".
@@ -167,8 +168,18 @@ export async function scanArtistBackfill(
 
   // Our catalog for this artist → dedup signals.
   const { data: oursRaw } = await db.from('release_groups')
-    .select('title, native_title, first_release_date').eq('primary_artist_id', a.id);
-  const ours = (oursRaw ?? []) as { title: string; native_title: string | null; first_release_date: string | null }[];
+    .select('title, native_title, first_release_date, releases(total_tracks)').eq('primary_artist_id', a.id);
+  // Releases this artist is CREDITED on count as held too. With joint releases now eligible, a
+  // collaboration MB holds under the co-artist (SUPERBEE & Uneducated Kid's "Catch Me If You Can", primary
+  // SUPERBEE) has no itunes_id to match on, and was ingested a second time (2026-11-30).
+  const { data: creditedRaw } = await db.from('release_group_artists')
+    .select('release_groups!inner(title, native_title, first_release_date, primary_artist_id, releases(total_tracks))')
+    .eq('artist_id', a.id);
+  for (const c of (creditedRaw ?? []) as any[]) {
+    const g = Array.isArray(c.release_groups) ? c.release_groups[0] : c.release_groups;
+    if (g && g.primary_artist_id !== a.id) (oursRaw as any[] | null)?.push(g);
+  }
+  const ours = (oursRaw ?? []) as { title: string; native_title: string | null; first_release_date: string | null; releases?: { total_tracks: number | null }[] }[];
   if (ours.length === 0) return { ...empty, abortReason: 'no owned release-groups' };
 
   const ourKeys = new Set<string>();
@@ -207,25 +218,58 @@ export async function scanArtistBackfill(
 
   // Pick the candidate whose discography best overlaps our catalog. This is what stops a wrong
   // same-named artist: a mis-resolved id has ~0 overlap and loses / fails the gate.
+  // A self-titled release proves nothing: every same-name act has one. DayDream's only title was
+  // "DayDream", and Apple's catch-all "Daydream" id passed this gate (see itunes-identity.ts).
+  const selfKeys = new Set([a.name, a.name_native].filter(Boolean).map(n => backfillKey(n as string)));
+  // Evidence is counted per OUR release group: it matches by title (not self-titled), or by RECORD:
+  // an Apple album within 3 days with the same track count (same rule as itunes-identity.ts).
+  // Records matter for Korean acts whose MB titles are Hangul while Apple, even the KR store,
+  // answers in English: J-Tong's 회귀 / 부산 / 모히칸과 맨발 are REVERT / BUSAN / MOHICAN AND BARE
+  // FOOT, so title overlap was 0/4 and his whole Apple catalogue stayed out (2026-11-30).
+  const DAY = 86_400_000;
+  const exactDate = (d?: string | null) => !!d && d.length >= 10 && d.slice(5, 10) !== '01-01';
+  const ourGroups = ours.map(r => ({
+    keys: [r.title, r.native_title].filter(Boolean).map(t => backfillKey(t as string)).filter(k => k && !selfKeys.has(k)),
+    date: r.first_release_date,
+    tracks: Math.max(0, ...(r.releases ?? []).map(x => x.total_tracks ?? 0)),
+  }));
   let best: { artistId: number; discography: ItunesAlbum[]; overlap: number } | null = null;
   for (const artistId of candidateIds) {
-    const disc = (await fetchDiscography(artistId)).filter(al => al.artistId === artistId);
+    // Joint releases count as this artist's (decided 2026-11-24: collabs show on every credited
+    // artist). Apple files "SUPERBEE & UNEDUCATED KID" under a separate joint artist id, so filtering on
+    // artistId alone dropped Uneducated Kid's two EPs with SUPERBEE (2026-11-30). isJointCredit is the
+    // recency lane's rule: this artist named at top level of the credit, not as a feature.
+    const d = await fetchRecentDiscography(artistId);
+    const disc = d.albums.filter(al => al.artistId === artistId || isJointCredit(al.artistName, d.artistName));
     const discKeys = new Set(disc.map(al => backfillKey(al.collectionName)));
     let overlap = 0;
-    for (const k of ourKeys) if (discKeys.has(k)) overlap++;
+    for (const g of ourGroups) {
+      if (g.keys.some(k => discKeys.has(k))) { overlap++; continue; }
+      if (exactDate(g.date) && g.tracks > 0 && disc.some(al => {
+        const d = (al.releaseDate ?? '').slice(0, 10);
+        return exactDate(d) && al.trackCount === g.tracks && Math.abs(Date.parse(d) - Date.parse(g.date!)) <= 3 * DAY;
+      })) overlap++;
+    }
     if (!best || overlap > best.overlap) best = { artistId, discography: disc, overlap };
-    if (overlap >= Math.max(minOverlap, Math.ceil(ourKeys.size * 0.5))) break; // clearly right → stop
+    if (overlap >= Math.max(minOverlap, Math.ceil(ourGroups.length * 0.5))) break; // clearly right → stop
   }
   if (!best) return { ...empty, abortReason: 'could not resolve any iTunes artistId' };
 
-  const ourKeyCount = ourKeys.size;
+  const ourKeyCount = ourGroups.length;
   const identityConfirmed = best.overlap >= minOverlap && best.overlap >= Math.ceil(Math.min(ourKeyCount, 6) * 0.25);
   const baseResult: BackfillResult = {
     resolved: true, identityConfirmed, resolvedArtistId: best.artistId,
     ourCount: ours.length, overlap: best.overlap, candidates: [], ingested: 0,
   };
   if (!identityConfirmed) {
-    return { ...baseResult, abortReason: `identity unconfirmed (overlap ${best.overlap}/${ourKeyCount} of our titles; need ≥${minOverlap})` };
+    return { ...baseResult, abortReason: `identity unconfirmed (overlap ${best.overlap}/${ourKeyCount} of our releases by title or record; need ≥${minOverlap})` };
+  }
+  // Keep the proven id, so the recency lane watches this artist for NEW releases too (it only scans
+  // artists with an Apple id; 91% of KR artists had none on 2026-11-30). Only fills a NULL, and the
+  // column is unique: if another artist already holds this id, leave both alone (audit-itunes-identity).
+  if (opts.ingest) {
+    const { data: holder } = await db.from('artists').select('id').eq('itunes_artist_id', best.artistId).maybeSingle();
+    if (!holder) await db.from('artists').update({ itunes_artist_id: best.artistId }).eq('id', a.id).is('itunes_artist_id', null);
   }
 
   // ── Classify every discography item into a decision ──────────────────────────
@@ -237,7 +281,7 @@ export async function scanArtistBackfill(
     const date = (al.releaseDate ?? '').slice(0, 10);
     const key = backfillKey(al.collectionName);
     const cls = classify(al.trackCount ?? 0, al.collectionName);
-    const isPrimary = al.artistId === best.artistId;
+    const isPrimary = true; // the discography is already filtered to this artist + joint credits
 
     let decision: Decision = 'ingest';
     let reason = 'no title-key or date twin';
@@ -288,6 +332,16 @@ export async function scanArtistBackfill(
     loser.decision = 'skip-itunes-dup';
     loser.reason = `duplicate of "${winner.title}" (${winner.date}, ${winner.trackCount}t) in this run`;
     kept[twinIdx] = winner;
+  }
+
+  // A joint release is listed under each credited artist; whichever is scanned first takes it. Skip an
+  // Apple collection already held under ANY artist (same guard as the recency lane), or the second
+  // co-artist would create an empty duplicate group.
+  const pending = candidates.filter(c => c.decision === 'ingest' || c.decision === 'suspect');
+  if (pending.length) {
+    const { data: h } = await db.from('releases').select('itunes_id').in('itunes_id', pending.map(c => c.collectionId));
+    const heldIds = new Set((h ?? []).map((r: any) => Number(r.itunes_id)));
+    for (const c of pending) if (heldIds.has(c.collectionId)) { c.decision = 'have'; c.reason = 'this Apple collection is already held (co-artist)'; }
   }
 
   baseResult.candidates = candidates;

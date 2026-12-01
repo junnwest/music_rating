@@ -17,7 +17,7 @@
 import { randomUUID } from 'crypto';
 import {
   type DB, getDB, normalizeStr, releaseGroupKey, detectLanguage, mapGenre, releaseType,
-  toGroupType, KeyedMutex,
+  toGroupType, KeyedMutex, foldIntoDurationTwin,
 } from './itunes-ingest-core';
 
 export { getDB, releaseGroupKey };
@@ -34,6 +34,8 @@ interface GroupCacheEntry {
   id: string;
   canonicalReleaseId: string | null;
   canonicalDate: string | null;
+  /** Created by this run, no edition yet: ingestEdition may fold it into a duration twin. */
+  fresh?: { primaryArtistId: string; title: string; type: string };
 }
 
 export interface SpotifyIngestContext {
@@ -190,7 +192,10 @@ async function loadOrCreateGroup(
     });
     if (error) throw new Error(`release_group insert "${args.title}": ${error.message}`);
   }
-  const entry: GroupCacheEntry = { id, canonicalReleaseId: null, canonicalDate: null };
+  const entry: GroupCacheEntry = {
+    id, canonicalReleaseId: null, canonicalDate: null,
+    fresh: { primaryArtistId: args.primaryArtistId, title: args.title, type: groupType },
+  };
   ctx.groupByKey.set(key, entry);
   return entry;
 }
@@ -210,6 +215,9 @@ export async function ingestEdition(
   return ctx.mutex.run(`g:${group.id}`, async (): Promise<IngestResult> => {
     const date = album.releaseDate?.slice(0, 10) ?? null;
     const native = args.native ?? null;
+    // Same record already held under another title (e.g. MB's Korean title)? File it there instead of
+    // a second group. Shared with the iTunes writer; see foldIntoDurationTwin / twin-match.ts.
+    await foldIntoDurationTwin(db, group, date, args.tracks);
     const isCanonical = group.canonicalDate === null || (date !== null && date < group.canonicalDate);
     const releaseId = randomUUID();
 

@@ -1,11 +1,10 @@
 'use client';
 
-import { useState } from 'react';
 import Link from 'next/link';
 import { Bell, Heart, MessageSquare, Star, UserCheck, UserPlus } from 'lucide-react';
 import Avatar from './Avatar';
 import { displayName, relativeTime } from '../../lib/sj/display';
-import { supabase } from '../../lib/supabaseClient';
+import { FollowRowButton, useFollowRelations } from './followRelations';
 
 /** Shared between the notifications page and the top-bar popover. */
 
@@ -139,7 +138,7 @@ function typeBadgeStyle(type: string): { icon: typeof Heart; className: string }
 }
 
 export function NotificationRow({
-  n,
+  n: raw,
   t,
   lang,
   onNavigate,
@@ -151,23 +150,20 @@ export function NotificationRow({
   onNavigate?: () => void;
   compact?: boolean;
 }) {
-  // Follow requests are answered inline; the DB deletes the notification
-  // once answered, so the row just disappears.
-  const [responded, setResponded] = useState(false);
-  const [responding, setResponding] = useState(false);
-  const isRequest = n.type === 'follow_request' && !!n.actor_id;
-  async function respond(accept: boolean) {
-    if (!supabase || !n.actor_id) return;
-    setResponding(true);
-    await supabase.rpc('respond_follow_request', { p_requester: n.actor_id, p_accept: accept });
-    setResponding(false);
-    setResponded(true);
-  }
+  // Follow requests are answered inline (Confirm / Delete). Confirming turns the
+  // row into "started following you" with a Follow back button, Instagram-style;
+  // declining removes it. Both need a FollowRelationsProvider above.
+  const follow = useFollowRelations();
+  const n = follow ? follow.display(raw) : raw;
+  if (!n) return null;
 
   const to = notificationHref(n);
   const avatarSize = compact ? 32 : 36;
   const badge = typeBadgeStyle(n.type);
   const Icon = badge.icon;
+  const actorId = n.actor_id;
+  const relationship = follow && actorId ? follow.relations[actorId] : undefined;
+  const busy = !!(follow && actorId && follow.busy.has(actorId));
 
   const inner = (
     <span className={`flex items-start gap-3 ${compact ? 'px-3.5 py-2.5' : 'px-4 py-3'}`}>
@@ -189,7 +185,6 @@ export function NotificationRow({
       </span>
     </span>
   );
-  if (responded) return null;
   const linked = to ? (
     <Link href={to} onClick={onNavigate} className="block flex-1 min-w-0 hover:bg-page/60 transition">
       {inner}
@@ -197,24 +192,74 @@ export function NotificationRow({
   ) : (
     inner
   );
-  if (!isRequest) return linked;
-  return (
-    <span className="flex items-center gap-1.5 pr-3">
-      {linked}
-      <button
-        onClick={() => respond(true)}
-        disabled={responding}
-        className="shrink-0 px-3 py-1.5 rounded-lg bg-accent text-white text-[12px] font-semibold hover:opacity-90 disabled:opacity-50 transition"
-      >
-        {t('sj.common.confirmBtn')}
-      </button>
-      <button
-        onClick={() => respond(false)}
-        disabled={responding}
-        className="shrink-0 px-3 py-1.5 rounded-lg bg-divider/50 text-ink text-[12px] font-semibold hover:opacity-90 disabled:opacity-50 transition"
-      >
-        {t('sj.common.delete')}
-      </button>
-    </span>
-  );
+
+  if (follow && actorId && n.type === 'follow_request') {
+    return (
+      <span className="flex items-center gap-1.5 pr-3">
+        {linked}
+        <button
+          onClick={() => follow.respond(actorId, true)}
+          disabled={busy}
+          className="shrink-0 px-3 py-1.5 rounded-lg bg-accent text-white text-[12px] font-semibold hover:opacity-90 disabled:opacity-50 transition"
+        >
+          {t('sj.common.confirmBtn')}
+        </button>
+        <button
+          onClick={() => follow.respond(actorId, false)}
+          disabled={busy}
+          className="shrink-0 px-3 py-1.5 rounded-lg bg-divider/50 text-ink text-[12px] font-semibold hover:opacity-90 disabled:opacity-50 transition"
+        >
+          {t('sj.common.delete')}
+        </button>
+      </span>
+    );
+  }
+  if (follow && actorId && n.type === 'follow' && relationship) {
+    return (
+      <span className="flex items-center gap-1.5 pr-3">
+        {linked}
+        <FollowRowButton
+          relationship={relationship}
+          busy={busy}
+          onClick={() => follow.tapFollow(actorId, n.actor?.username ?? n.actor?.display_name ?? '')}
+        />
+      </span>
+    );
+  }
+  return linked;
+}
+
+/** The people whose follow buttons the given rows need. */
+export function followActorIds(rows: NotificationEntry[]): string[] {
+  return rows
+    .filter((n) => n.type === 'follow' || n.type === 'follow_request')
+    .map((n) => n.actor_id)
+    .filter((id): id is string => !!id);
+}
+
+/** A pending request (follow_requests row), with the requester embedded. */
+export interface FollowRequestEntry {
+  requester_id: string;
+  created_at: string;
+  requester: { username: string | null; display_name: string | null; avatar_url: string | null } | null;
+}
+
+export const FOLLOW_REQUEST_SELECT = 'requester_id, created_at, requester:requester_id(username, display_name, avatar_url)';
+
+/** A request shaped as its notification, so it renders with NotificationRow. */
+export function requestAsNotification(r: FollowRequestEntry): NotificationEntry {
+  return {
+    id: `request-${r.requester_id}`,
+    type: 'follow_request',
+    created_at: r.created_at,
+    rating_id: null,
+    mix_id: null,
+    mix_share_id: null,
+    actor_id: r.requester_id,
+    group_count: null,
+    actor: r.requester,
+    rating: null,
+    mix: null,
+    mix_share: null,
+  };
 }

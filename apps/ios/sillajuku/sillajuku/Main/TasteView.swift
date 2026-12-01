@@ -224,7 +224,7 @@ private struct TasteReportView: View {
     @Environment(\.colorScheme) private var colorScheme
     /// The hero page's own share button state -- every other section shares
     /// through `TastePageChrome`'s identical mechanism, but the hero page
-    /// doesn't use that chrome (it has its own full-bleed aurora layout), so
+    /// doesn't use that chrome (it has its own full-bleed layout), so
     /// it needs this one directly.
     @State private var pendingShare: TasteShareBox?
     /// "View N ratings" from the year / score / country charts -- port of
@@ -269,35 +269,19 @@ private struct TasteReportView: View {
     }
 
     var body: some View {
-        let sceneShares = TasteViz.sceneShares(charts.scenes)
+        let sceneShares = TasteViz.sceneShares(charts.scenes, color: theme.category)
         let (kinds, nos) = buildPages(sceneShares: sceneShares)
 
         return TastePagerContainer(count: kinds.count) { i, topInset, bottomInset in
             page(kinds[i], no: nos[i], sceneShares: sceneShares, topInset: topInset, bottomInset: bottomInset)
-                .overlay(alignment: .top) {
-                    // User ask: swiping up from the hero page shows a hard
-                    // seam where its aurora wash meets the next page's plain
-                    // cream. Root cause: the third aurora glow is centered
-                    // at y: 0.96 -- almost the very bottom edge -- so it's
-                    // still near full strength exactly where the page gets
-                    // clipped, then the next page starts from flat cream
-                    // with nothing to bridge the two. Rather than moving the
-                    // glow (which would flatten the hero page's own
-                    // intentional full-bleed look), the second page gets a
-                    // matching fade at its own top that "continues" the same
-                    // color down to nothing -- always page index 1, since
-                    // `buildPages` puts hero at index 0 unconditionally, so
-                    // index 1 is always whatever section actually follows it.
-                    if i == 1, let seamColor = auroraColors.last {
-                        LinearGradient(colors: [seamColor.opacity(0.45), .clear],
-                                       startPoint: .top, endPoint: .bottom)
-                            .frame(height: 200)
-                            .allowsHitTesting(false)
-                    }
-                }
+                // Every page gets the grainy taste gradient (2026-11-06). Each
+                // page's bottom edge matches the next page's top, so there's
+                // no seam to patch between pages.
+                .background { TasteGrainBackground(palette: grainPalette, page: i) }
         }
+        .environment(\.tasteTheme, theme)
         .sheet(item: $pendingShare) { box in
-            SharePreviewSheet { box.view }
+            SharePreviewSheet(covers: box.covers, fullScreen: { box.view })
         }
         .sheet(item: $drillBucket) { bucket in
             TasteBucketSheet(bucket: bucket, store: drillStore)
@@ -305,7 +289,7 @@ private struct TasteReportView: View {
     }
 
     /// A compact restatement of the hero page's own headline + stat row --
-    /// not the full aurora-background layout (`heroCard` fills an entire
+    /// not the full-bleed hero layout (`heroCard` fills an entire
     /// screen; `TasteShareCard` already gives every shared section its own
     /// cream card treatment, so reusing the full hero layout verbatim would
     /// double up on background/padding meant for two different contexts).
@@ -315,36 +299,46 @@ private struct TasteReportView: View {
     /// it here would very likely export a card showing "0" for every stat.
     private var heroShareContent: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Text("Taste Report")
+                .font(.jakarta(10, weight: .black))
+                .kerning(1.2)
+                .textCase(.uppercase)
+                .foregroundStyle(theme.ink.opacity(0.6))
+            Spacer(minLength: 16)
             Text(report.clusters.count >= 2
                  ? String(format: String(localized: "Your taste lives in\n%d worlds."), report.clusters.count)
                  : String(localized: "Your taste lives in\none world."))
-                .font(.jakarta(26, weight: .black))
-                .foregroundStyle(Color.sjInk)
+                .font(.jakarta(32, weight: .black))
+                .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
             Text(String(format: String(localized: "Based on %1$d ratings across %2$d genres, analyzed into %3$d worlds."),
                         report.ratingCount, report.totalTags, report.clusters.count))
                 .font(.jakarta(13))
-                .foregroundStyle(Color.sjMuted)
+                .foregroundStyle(theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 16)
             HStack(spacing: 16) {
                 heroShareStat(value: report.ratingCount, label: String(localized: "rated"))
-                Rectangle().fill(Color.sjBlue.opacity(0.2)).frame(width: 1, height: 30)
+                Rectangle().fill(theme.accent.opacity(0.2)).frame(width: 1, height: 30)
                 heroShareStat(value: report.totalTags, label: String(localized: "genres"))
-                Rectangle().fill(Color.sjBlue.opacity(0.2)).frame(width: 1, height: 30)
+                Rectangle().fill(theme.accent.opacity(0.2)).frame(width: 1, height: 30)
                 heroShareStat(value: report.clusters.count, label: String(localized: "worlds"))
             }
-            .padding(.top, 6)
+            .padding(.bottom, 8)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func heroShareStat(value: Int, label: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text("\(value)")
                 .font(.jakarta(28, weight: .black))
-                .foregroundStyle(Color.sjInk)
+                .foregroundStyle(theme.ink)
             Text(label)
                 .font(.jakarta(11, weight: .bold))
                 .kerning(0.6)
                 .textCase(.uppercase)
-                .foregroundStyle(Color.sjMuted)
+                .foregroundStyle(theme.muted)
         }
     }
 
@@ -354,8 +348,8 @@ private struct TasteReportView: View {
     /// `bottomInset` are the real status-bar/tab-bar clearance for this
     /// page to apply to its own *content* -- each page applies these
     /// itself, rather than the pager padding every row from the outside,
-    /// so a page with its own full-bleed background (the hero page's
-    /// aurora wash) can still reach the actual screen edges instead of
+    /// so a page with its own full-bleed background (the pages'
+    /// grain gradient) can still reach the actual screen edges instead of
     /// leaving a gap where that outer padding used to shrink it.
     @ViewBuilder
     private func page(_ kind: TastePageKind, no: String, sceneShares: [(label: String, share: Double, color: Color)],
@@ -369,13 +363,15 @@ private struct TasteReportView: View {
                     no: no,
                     title: String(localized: "Your taste map"),
                     lead: String(localized: "Tap a world to explore its sub-genres, then a sub-genre to see your albums and recommendations."),
-                    topInset: topInset, bottomInset: bottomInset
+                    topInset: topInset, bottomInset: bottomInset,
+                    shareCovers: TasteMapView(data: graph).shareCoverURLs
                 ) {
                     TasteMapView(data: graph)
                 }
             }
         case .hallOfFame:
-            TastePageChrome(no: no, title: String(localized: "Your #1 Album"), topInset: topInset, bottomInset: bottomInset) {
+            TastePageChrome(no: no, title: String(localized: "Your #1 Album"), topInset: topInset, bottomInset: bottomInset,
+                            shareCovers: report.topAlbums.compactMap { $0.coverUrl.flatMap(URL.init(string:)) }) {
                 HallOfFameView(albums: report.topAlbums, score: report.topScore ?? report.topAlbums[0].score)
             }
         case .numbers:
@@ -450,31 +446,18 @@ private struct TasteReportView: View {
 
     // ── Hero ──
 
-    /// Radial washes mixed from the user's top-3 world colors, one per theme
-    /// (lightness differs light/dark, same values web's `aurora()` uses per
-    /// theme) -- port of web's personalized hero aurora.
-    private var auroraColors: [Color] {
-        let lightness = colorScheme == .dark ? 0.3 : 0.86
-        return report.clusters.prefix(3).map { Spectrum.color(score: $0.avgScore ?? 3, lightness: lightness, chromaScale: 0.65) }
+    /// The page gradients' hues, built from the user's top-3 worlds (see
+    /// TasteGrainBackground). Replaced the hero-only aurora washes.
+    private var grainPalette: TasteGrainPalette {
+        TasteGrainPalette(worldScores: report.clusters.prefix(3).map { $0.avgScore ?? 3 })
     }
 
-    private static let auroraPositions: [UnitPoint] = [
-        UnitPoint(x: 0.14, y: 0.16),
-        UnitPoint(x: 0.86, y: 0.08),
-        UnitPoint(x: 0.68, y: 0.96),
-    ]
-
-    private var auroraBackground: some View {
-        ZStack {
-            ForEach(Array(auroraColors.enumerated()), id: \.offset) { i, color in
-                RadialGradient(colors: [color.opacity(0.55), .clear],
-                               center: Self.auroraPositions[i], startRadius: 0, endRadius: 260)
-            }
-        }
-    }
+    /// Element colors matching the page gradient; handed to every page
+    /// through the environment (see TasteTheme).
+    private var theme: TasteTheme { TasteTheme(palette: grainPalette, dark: colorScheme == .dark) }
 
     /// The hero/title page's full-bleed content -- was a small rounded-rect
-    /// "card" centered on an otherwise-empty page; now the aurora wash and
+    /// "card" centered on an otherwise-empty page; now the background and
     /// content fill the whole screen, with the title/stats distributed by
     /// the two `Spacer`s rather than clustered at the top over dead space.
     private func heroCard(topInset: CGFloat, bottomInset: CGFloat) -> some View {
@@ -484,11 +467,12 @@ private struct TasteReportView: View {
                     .font(.jakarta(10, weight: .black))
                     .kerning(1.2)
                     .textCase(.uppercase)
-                    .foregroundStyle(Color.sjBlue.opacity(0.7))
+                    .foregroundStyle(theme.ink.opacity(0.6))
                 Spacer(minLength: 8)
                 TasteShareButton {
                     Haptics.light()
-                    pendingShare = TasteShareBox(view: AnyView(TasteShareCard(no: "", title: "") { heroShareContent }))
+                    pendingShare = TasteShareBox(view: AnyView(TasteShareCard(no: "", title: "") { heroShareContent }
+                        .environment(\.tasteTheme, theme)))
                 }
                 Button(action: {
                     Haptics.light()
@@ -496,7 +480,7 @@ private struct TasteReportView: View {
                 }) {
                     HStack(spacing: 6) {
                         if isRefreshing {
-                            ProgressView().tint(Color.sjBlue).scaleEffect(0.7)
+                            ProgressView().tint(theme.accent).scaleEffect(0.7)
                         } else {
                             Image("icon-rotate-cw")
                                 .renderingMode(.template)
@@ -506,12 +490,12 @@ private struct TasteReportView: View {
                         Text(isRefreshing ? String(localized: "Refreshing…") : String(localized: "Refresh"))
                             .font(.jakarta(12, weight: .semibold))
                     }
-                    .foregroundStyle(Color.sjBlue)
+                    .foregroundStyle(theme.accent)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 6)
-                    .background(Color.sjSurface.opacity(0.7))
+                    .background(theme.card.opacity(0.7))
                     .clipShape(Capsule())
-                    .overlay(Capsule().stroke(Color.sjBlue.opacity(0.25), lineWidth: 1))
+                    .overlay(Capsule().stroke(theme.accent.opacity(0.25), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .disabled(isRefreshing)
@@ -521,18 +505,18 @@ private struct TasteReportView: View {
                  ? String(format: String(localized: "Your taste lives in\n%d worlds."), report.clusters.count)
                  : String(localized: "Your taste lives in\none world."))
                 .font(.jakarta(40, weight: .black))
-                .foregroundStyle(Color.sjInk)
+                .foregroundStyle(theme.ink)
             Text(String(format: String(localized: "Based on %1$d ratings across %2$d genres, analyzed into %3$d worlds."),
                         report.ratingCount, report.totalTags, report.clusters.count))
                 .font(.jakarta(14.5))
-                .foregroundStyle(Color.sjMuted)
+                .foregroundStyle(theme.ink.opacity(0.72))
                 .padding(.top, 10)
             Spacer(minLength: 24)
             HStack(spacing: 20) {
                 heroStat(value: report.ratingCount, label: String(localized: "rated"))
-                Rectangle().fill(Color.sjBlue.opacity(0.2)).frame(width: 1, height: 34)
+                Rectangle().fill(theme.ink.opacity(0.18)).frame(width: 1, height: 34)
                 heroStat(value: report.totalTags, label: String(localized: "genres"))
-                Rectangle().fill(Color.sjBlue.opacity(0.2)).frame(width: 1, height: 34)
+                Rectangle().fill(theme.ink.opacity(0.18)).frame(width: 1, height: 34)
                 heroStat(value: report.clusters.count, label: String(localized: "worlds"))
             }
         }
@@ -540,19 +524,18 @@ private struct TasteReportView: View {
         .padding(.top, 28 + topInset)
         .padding(.bottom, 40 + bottomInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(ZStack { Color.sjBlue.opacity(0.07); auroraBackground })
     }
 
     private func heroStat(value: Int, label: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             CountUpText(value: value)
                 .font(.jakarta(28, weight: .black))
-                .foregroundStyle(Color.sjInk)
+                .foregroundStyle(theme.ink)
             Text(label)
                 .font(.jakarta(11, weight: .bold))
                 .kerning(0.6)
                 .textCase(.uppercase)
-                .foregroundStyle(Color.sjMuted)
+                .foregroundStyle(theme.ink.opacity(0.6))
         }
     }
 
@@ -599,7 +582,7 @@ private struct TasteReportView: View {
                     if let sd = stats.sdScore {
                         Text("±\(String(format: "%.2f", sd)) \(String(localized: "spread"))")
                             .font(.jakarta(10.5, weight: .semibold))
-                            .foregroundStyle(Color.sjMuted.opacity(0.8))
+                            .foregroundStyle(theme.muted.opacity(0.8))
                     }
                 }
                 StatTileView(
@@ -610,7 +593,7 @@ private struct TasteReportView: View {
                     if let hint = skewHint {
                         Text(hint)
                             .font(.jakarta(10.5, weight: .semibold))
-                            .foregroundStyle(Color.sjMuted.opacity(0.8))
+                            .foregroundStyle(theme.muted.opacity(0.8))
                     }
                 }
                 StatTileView(
@@ -620,7 +603,7 @@ private struct TasteReportView: View {
                 ) {
                     Text(String(format: String(localized: "across %d rated"), report.totalTags))
                         .font(.jakarta(10.5, weight: .semibold))
-                        .foregroundStyle(Color.sjMuted.opacity(0.8))
+                        .foregroundStyle(theme.muted.opacity(0.8))
                 }
                 StatTileView(
                     value: stats.communityDelta.map { "\($0 >= 0 ? "+" : "−")\(String(format: "%.2f", abs($0)))" } ?? "—",
@@ -638,14 +621,14 @@ private struct TasteReportView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(String(localized: "12-month activity"))
                     .font(.jakarta(12, weight: .bold))
-                    .foregroundStyle(Color.sjMuted)
+                    .foregroundStyle(theme.muted)
                 ActivitySparkView(timeline: charts.timeline, peakIndex: charts.peakMonthIndex, monthLabel: monthTooltipLabel)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 20)
-            .background(Color.sjSurface)
+            .background(theme.card)
             .clipShape(RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.sjBorder.opacity(0.6), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(theme.cardStroke, lineWidth: 1))
             .padding(.top, 14)
         }
     }
@@ -670,8 +653,8 @@ private struct TasteReportView: View {
     }
 
     private var crowdHintColor: Color {
-        guard let delta = stats.communityDelta, abs(delta) >= 0.05 else { return Color.sjMuted.opacity(0.8) }
-        return delta > 0 ? Color.sjBlue : YearChartView.belowColor
+        guard let delta = stats.communityDelta, abs(delta) >= 0.05 else { return theme.muted.opacity(0.8) }
+        return delta > 0 ? theme.accent : theme.accentSoft
     }
 
     /// "Aug 2026" -- full month + year for `ActivitySparkView`'s drag tooltip.
@@ -1044,11 +1027,12 @@ extension View {
 /// the wrap-around swipe-past-the-last-page transition this container used
 /// to have, removed 2026-09-23 per user ask.
 private struct TastePagerContainer<Content: View>: View {
+    @Environment(\.tasteTheme) private var theme
     let count: Int
     /// Page index, plus the real top/bottom safe-area insets (status bar,
     /// tab bar) for that page to apply *itself* -- deliberately not applied
     /// by this container from the outside (see the `body` note on why that
-    /// broke full-bleed backgrounds like the hero page's aurora wash).
+    /// broke full-bleed backgrounds like the pages' grain gradient).
     let content: (Int, CGFloat, CGFloat) -> Content
 
     @State private var currentPage: Int = 0
@@ -1161,7 +1145,7 @@ private struct TastePagerContainer<Content: View>: View {
                                     Text("Back to Top")
                                         .font(.jakarta(13, weight: .bold))
                                 }
-                                .foregroundStyle(Color.sjInk)
+                                .foregroundStyle(theme.ink)
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 10)
                                 .background {
@@ -1212,6 +1196,7 @@ private struct TastePagerContainer<Content: View>: View {
 /// continuously, jumping as it changes) -- the quick way to cross many
 /// sections at once instead of swiping through each one.
 private struct PageIndicatorDots: View {
+    @Environment(\.tasteTheme) private var theme
     let count: Int
     let current: Int
     let onSelect: (Int) -> Void
@@ -1228,7 +1213,7 @@ private struct PageIndicatorDots: View {
                 ForEach(0..<count, id: \.self) { i in
                     let isActive = i == current
                     Capsule()
-                        .fill(isActive ? Color.sjBlue : Color.sjMuted.opacity(0.28))
+                        .fill(isActive ? theme.accent : theme.muted.opacity(0.28))
                         .frame(width: isActive ? (isDragging ? 6 : 4) : 3, height: isActive ? 14 : 5)
                 }
             }
@@ -1271,11 +1256,14 @@ private struct PageIndicatorDots: View {
 /// on `sjCream`, not everything boxed in a white card) -- and fills the
 /// full remaining height instead of being centered inside dead space.
 private struct TastePageChrome<Content: View>: View {
+    @Environment(\.tasteTheme) private var theme
     let no: String
     let title: String
     var lead: String? = nil
     var topInset: CGFloat = 0
     var bottomInset: CGFloat = 0
+    /// Covers this section's share card shows (see `TasteShareBox.covers`).
+    var shareCovers: [URL] = []
     @ViewBuilder var content: Content
 
     /// Boxed so `.sheet(item:)` has the `Identifiable` it needs -- a fresh
@@ -1290,21 +1278,22 @@ private struct TastePageChrome<Content: View>: View {
                     Text(no)
                         .font(.jakarta(11, weight: .black))
                         .monospacedDigit()
-                        .foregroundStyle(Color.sjBlue.opacity(0.6))
+                        .foregroundStyle(theme.ink.opacity(0.55))
                     Text(title)
                         .font(.jakarta(23, weight: .black))
-                        .foregroundStyle(Color.sjInk)
+                        .foregroundStyle(theme.ink)
                 }
                 Spacer(minLength: 8)
                 TasteShareButton {
                     Haptics.light()
-                    pendingShare = TasteShareBox(view: AnyView(TasteShareCard(no: no, title: title) { content }))
+                    pendingShare = TasteShareBox(view: AnyView(TasteShareCard(no: no, title: title) { content }
+                        .environment(\.tasteTheme, theme)), covers: shareCovers)
                 }
             }
             if let lead {
                 Text(lead)
                     .font(.jakarta(13.5))
-                    .foregroundStyle(Color.sjMuted)
+                    .foregroundStyle(theme.ink.opacity(0.72))
                     .padding(.top, 6)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1319,7 +1308,7 @@ private struct TastePageChrome<Content: View>: View {
         .padding(.bottom, 36 + bottomInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .sheet(item: $pendingShare) { box in
-            SharePreviewSheet { box.view }
+            SharePreviewSheet(covers: box.covers, fullScreen: { box.view })
         }
     }
 }
@@ -1330,12 +1319,15 @@ private struct TastePageChrome<Content: View>: View {
 private struct TasteShareBox: Identifiable {
     let id = UUID()
     let view: AnyView
+    /// Covers the card shows, loaded before it's drawn.
+    var covers: [URL] = []
 }
 
 /// Top-right share button, same visual language as the hero page's existing
 /// Refresh pill (translucent surface, blue hairline) -- one shared button
 /// so every section's share affordance looks identical.
 private struct TasteShareButton: View {
+    @Environment(\.tasteTheme) private var theme
     let action: () -> Void
 
     var body: some View {
@@ -1344,7 +1336,7 @@ private struct TasteShareButton: View {
                 .renderingMode(.template)
                 .resizable().scaledToFit()
                 .frame(width: 14, height: 14)
-                .foregroundStyle(Color.sjInk)
+                .foregroundStyle(theme.ink)
                 .frame(width: 36, height: 36)
                 .background {
                     Circle()
@@ -1356,71 +1348,83 @@ private struct TasteShareButton: View {
     }
 }
 
-/// Generic branded card for sharing any Taste-tab section to Instagram --
-/// user ask: "make each section shareable... same as sharing a post." Wraps
-/// whichever section's own `content` closure is handed to it (reused
-/// as-is, no separate bespoke redesign per section) in a fixed-width,
-/// sillajuku-branded frame sized for a story sticker, through the exact
-/// same `SharePreviewSheet` pipeline (background picker, drag/resize,
-/// Instagram Story/Reels/Post, Save, More) every other share in this app
-/// already uses.
+/// The Taste share card's frame, shared with the layouts that size
+/// themselves to it (e.g. the #1 album grid).
+enum TasteShareLayout {
+    /// 9:16, laid out at 360×640 pt and exported at 1080×1920 px.
+    static let width: CGFloat = 360
+    static let height: CGFloat = 640
+    static let sideInset: CGFloat = 24
+    static var contentWidth: CGFloat { width - sideInset * 2 }
+    /// Kept clear for Instagram's own Story chrome: the progress bar and
+    /// profile row at the top, the reply bar at the bottom (~190 / ~180 px
+    /// of 1920).
+    static let topSafe: CGFloat = 64
+    static let bottomSafe: CGFloat = 60
+}
+
+/// Branded full-screen Story for any Taste-tab section -- user ask: "make
+/// each section shareable"; full screen instead of a sticker since
+/// 2026-11-06 (see `SharePreviewSheet.init(fullScreen:)`). Wraps the
+/// section's own content on the page's grain gradient.
 ///
-/// The content area is a *fixed* height, not `maxHeight: .infinity` --
-/// several sections' own content (`TasteMapView`'s and `StandingsList`'s
-/// internal `ScrollView`s in particular) size themselves relative to
-/// whatever height their parent proposes, and this card's parent (an
-/// `ImageRenderer` snapshot with no ancestor `GeometryReader` bounding it)
-/// would otherwise propose an unbounded height, rendering the section's
-/// *entire* unscrolled content at whatever size that turns out to be
-/// instead of a consistent, story-shaped card.
+/// Every section's share layout has to fit this one frame whole: nothing
+/// scrolls or swipes in a picture, so pages whose live view does (taste
+/// map, #1 album ring, standings, scene + canon) switch to a compact layout
+/// under `isTasteShareSnapshot`. The content area is bounded by the card's
+/// fixed size -- an `ImageRenderer` proposes an unbounded height otherwise,
+/// and the internally-scrolling sections would grow to their full length.
 private struct TasteShareCard<Content: View>: View {
+    @Environment(\.tasteTheme) private var theme
     let no: String
     let title: String
     @ViewBuilder var content: Content
 
-    private static var cardWidth: CGFloat { 320 }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if !no.isEmpty {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(no)
-                        .font(.jakarta(11, weight: .black))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.sjBlue.opacity(0.6))
-                    // `.fixedSize` forces genuine multi-line wrapping instead
-                    // of the ideal-single-line-then-truncate default an
-                    // `HStack` child otherwise gets -- this card is
-                    // narrower than the full-screen page these titles were
-                    // written for, so several truncate to an ellipsis
-                    // without it (confirmed live: "Where your music
-                    // comes…").
-                    Text(title)
-                        .font(.jakarta(19, weight: .black))
-                        .foregroundStyle(Color.sjInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            content
-                .environment(\.isTasteShareSnapshot, true)
-                .frame(width: Self.cardWidth - 40, height: 420, alignment: .top)
-                .clipped()
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) {
                 Image("logo-flower")
                     .resizable().scaledToFit()
-                    .frame(width: 15, height: 15)
+                    .frame(width: 17, height: 17)
                 Image("logo-text")
                     .resizable()
                     .renderingMode(.template)
                     .scaledToFit()
-                    .frame(height: 9)
-                    .foregroundStyle(Color.sjInk.opacity(0.55))
+                    .frame(height: 10)
+                    .foregroundStyle(theme.ink.opacity(0.6))
             }
+            .padding(.bottom, no.isEmpty ? 14 : 20)
+            if !no.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(no)
+                        .font(.jakarta(12, weight: .black))
+                        .monospacedDigit()
+                        .foregroundStyle(theme.ink.opacity(0.55))
+                    // `.fixedSize` so a long title wraps instead of
+                    // truncating ("Where your music comes…").
+                    Text(title)
+                        .font(.jakarta(22, weight: .black))
+                        .foregroundStyle(theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.bottom, 14)
+            }
+            content
+                .environment(\.isTasteShareSnapshot, true)
+                .frame(width: TasteShareLayout.contentWidth)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .clipped()
         }
-        .padding(20)
-        .frame(width: Self.cardWidth)
-        .background(Color.white)
-        .clipShape(RoundedRectangle(cornerRadius: 22))
+        .padding(.horizontal, TasteShareLayout.sideInset)
+        .padding(.top, TasteShareLayout.topSafe)
+        .padding(.bottom, TasteShareLayout.bottomSafe)
+        .frame(width: TasteShareLayout.width, height: TasteShareLayout.height, alignment: .topLeading)
+        // The page's own grain gradient, in the mode the content's colors
+        // were resolved for (ImageRenderer has no trait of its own).
+        .background {
+            TasteGrainBackground(palette: theme.palette, page: 0)
+                .environment(\.colorScheme, theme.dark ? .dark : .light)
+        }
     }
 }
 
@@ -1436,6 +1440,7 @@ private struct TasteShareCard<Content: View>: View {
 /// its branch a single time, in the live page's context, and that same
 /// resolved value would be reused verbatim in the share card too.
 private struct SceneCanonContent: View {
+    @Environment(\.tasteTheme) private var theme
     let sceneShares: [(label: String, share: Double, color: Color)]
     /// Country mix (web's 2026-09-26 replacement for the scene bar); the
     /// scene bar stays as the fallback for a report cached before v12.
@@ -1452,7 +1457,7 @@ private struct SceneCanonContent: View {
     var body: some View {
         Group {
             if isTasteShareSnapshot {
-                rows
+                shareRows
             } else {
                 ScrollView(.vertical) {
                     rows.background { NestedScrollIsolator() }
@@ -1478,10 +1483,39 @@ private struct SceneCanonContent: View {
                 .font(.jakarta(11, weight: .bold))
                 .kerning(0.4)
                 .textCase(.uppercase)
-                .foregroundStyle(Color.sjMuted.opacity(0.7))
+                .foregroundStyle(theme.muted.opacity(0.7))
                 .padding(.bottom, 16)
             canonGauge
                 .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// The share card's version: same two halves, but canon reach is a small
+    /// gauge with its sentence beside it, so the whole page fits the 9:16
+    /// card instead of running past its bottom (the live page scrolls).
+    private var shareRows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let countries, countries.total > 0 {
+                CountryMixView(data: countries)
+                Divider().padding(.vertical, 20)
+            } else if !sceneShares.isEmpty {
+                sceneBreakdown
+                Divider().padding(.vertical, 20)
+            }
+            Text(String(localized: "Canon reach"))
+                .font(.jakarta(11, weight: .bold))
+                .kerning(0.4)
+                .textCase(.uppercase)
+                .foregroundStyle(theme.muted.opacity(0.7))
+                .padding(.bottom, 14)
+            HStack(spacing: 16) {
+                CanonRadialGauge(pct: prestigeShare ?? 0, label: String(localized: "in the canon"), size: 116)
+                Text(String(format: String(localized: "%d%% of what you rate sits in the curated canon; the rest is your own discovery."),
+                            Int(((prestigeShare ?? 0) * 100).rounded())))
+                    .font(.jakarta(13))
+                    .foregroundStyle(theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -1495,11 +1529,11 @@ private struct SceneCanonContent: View {
                         Circle().fill(s.color).frame(width: 10, height: 10)
                         Text(s.label)
                             .font(.jakarta(12, weight: .semibold))
-                            .foregroundStyle(Color.sjInk)
+                            .foregroundStyle(theme.ink)
                         Text("\(Int((s.share * 100).rounded()))%")
                             .font(.jakarta(12))
                             .monospacedDigit()
-                            .foregroundStyle(Color.sjMuted)
+                            .foregroundStyle(theme.muted)
                     }
                 }
             }
@@ -1513,7 +1547,7 @@ private struct SceneCanonContent: View {
             Text(String(format: String(localized: "%d%% of what you rate sits in the curated canon; the rest is your own discovery."),
                         Int(((prestigeShare ?? 0) * 100).rounded())))
                 .font(.jakarta(15))
-                .foregroundStyle(Color.sjMuted)
+                .foregroundStyle(theme.muted)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 300)
         }
@@ -1534,6 +1568,7 @@ private struct SceneCanonContent: View {
 /// orthogonal horizontal-vs-vertical gesture conflict a sideways carousel
 /// had to dodge.
 private struct StandingsList: View {
+    @Environment(\.tasteTheme) private var theme
     let standings: [TasteProfileResponse.GenreStandingRow]
 
     /// `ImageRenderer` (used to snapshot this content for Instagram sharing)
@@ -1549,16 +1584,20 @@ private struct StandingsList: View {
     @Environment(\.isTasteShareSnapshot) private var isTasteShareSnapshot
 
     var body: some View {
+        if isTasteShareSnapshot { shareTable } else { liveList }
+    }
+
+    private var liveList: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
                 Spacer()
                 HStack(spacing: 5) {
-                    Circle().fill(Color.sjBlue).frame(width: 11, height: 11)
-                    Text("You").font(.jakarta(13)).foregroundStyle(Color.sjMuted)
+                    Circle().fill(theme.accent).frame(width: 11, height: 11)
+                    Text("You").font(.jakarta(13)).foregroundStyle(theme.muted)
                 }
                 HStack(spacing: 5) {
-                    Circle().fill(Color.sjMuted.opacity(0.5)).frame(width: 11, height: 11)
-                    Text("Community").font(.jakarta(13)).foregroundStyle(Color.sjMuted)
+                    Circle().fill(theme.muted.opacity(0.5)).frame(width: 11, height: 11)
+                    Text("Community").font(.jakarta(13)).foregroundStyle(theme.muted)
                 }
             }
             DumbbellAxisView()
@@ -1587,13 +1626,80 @@ private struct StandingsList: View {
         }
     }
 
+    // ── Share card ──
+    // The live list scrolls (a card per world); the share card has to show
+    // every world at once (one per world, at most ~10), so it's a table: one
+    // line per world -- name, dumbbell, gap -- under a shared 1–5 axis.
+
+    private static let shareNameWidth: CGFloat = 88
+    private static let shareGapWidth: CGFloat = 40
+    private static let shareMaxRows = 10
+
+    private var shareTable: some View {
+        let rows = Array(standings.prefix(Self.shareMaxRows))
+        let tight = rows.count > 7
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                Spacer()
+                HStack(spacing: 5) {
+                    Circle().fill(theme.accent).frame(width: 9, height: 9)
+                    Text("You").font(.jakarta(11.5)).foregroundStyle(theme.muted)
+                }
+                HStack(spacing: 5) {
+                    Circle().fill(theme.muted.opacity(0.5)).frame(width: 9, height: 9)
+                    Text("Community").font(.jakarta(11.5)).foregroundStyle(theme.muted)
+                }
+            }
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Color.clear.frame(width: Self.shareNameWidth, height: 1)
+                    DumbbellAxisView()
+                    Color.clear.frame(width: Self.shareGapWidth, height: 1)
+                }
+                .padding(.bottom, 4)
+                ForEach(Array(rows.enumerated()), id: \.offset) { i, s in
+                    if i > 0 { Rectangle().fill(theme.line).frame(height: 1) }
+                    shareRow(s).padding(.vertical, tight ? 5 : 9)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(theme.cardStroke, lineWidth: 1))
+            if standings.count > rows.count {
+                Text(String(format: String(localized: "+%d more"), standings.count - rows.count))
+                    .font(.jakarta(11.5, weight: .semibold))
+                    .foregroundStyle(theme.muted)
+            }
+        }
+    }
+
+    private func shareRow(_ s: TasteProfileResponse.GenreStandingRow) -> some View {
+        let diff = s.userAvg - s.communityAvg
+        return HStack(spacing: 8) {
+            Text(s.genre)
+                .font(.jakarta(12.5, weight: .semibold))
+                .foregroundStyle(theme.ink)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+                .frame(width: Self.shareNameWidth, alignment: .leading)
+            DumbbellView(user: s.userAvg, community: s.communityAvg)
+            Text("\(diff >= 0 ? "+" : "−")\(String(format: "%.2f", abs(diff)))")
+                .font(.jakarta(12, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(diff >= 0 ? theme.accent : theme.muted)
+                .frame(width: Self.shareGapWidth, alignment: .trailing)
+        }
+    }
+
     @ViewBuilder
     private func card(_ s: TasteProfileResponse.GenreStandingRow) -> some View {
         let diff = s.userAvg - s.communityAvg
         VStack(alignment: .leading, spacing: 14) {
             Text(s.genre)
                 .font(.jakarta(22, weight: .black))
-                .foregroundStyle(Color.sjInk)
+                .foregroundStyle(theme.ink)
             HStack(spacing: 4) {
                 Image(diff >= 0 ? "icon-arrow-up" : "icon-arrow-down")
                     .renderingMode(.template)
@@ -1602,14 +1708,14 @@ private struct StandingsList: View {
                 Text("\(String(format: "%.2f", abs(diff))) \(diff >= 0 ? String(localized: "above average") : String(localized: "below average"))")
                     .font(.jakarta(14, weight: .semibold))
             }
-            .foregroundStyle(diff >= 0 ? Color.sjBlue : Color.sjMuted)
+            .foregroundStyle(diff >= 0 ? theme.accent : theme.muted)
             DumbbellView(user: s.userAvg, community: s.communityAvg)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 18)
-        .background(Color.sjSurface)
+        .background(theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.sjBorder.opacity(0.6), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(theme.cardStroke, lineWidth: 1))
         .padding(.horizontal, 2)
     }
 }
@@ -1619,6 +1725,7 @@ private struct StandingsList: View {
 /// Single-hue column chart with a peak label, hairline baseline, x labels,
 /// and an optional mean marker — port of web's ColumnChart.
 private struct ColumnChartView: View {
+    @Environment(\.tasteTheme) private var theme
     let bins: [Int]
     let xLabels: [String?]
     let peakIndex: Int?
@@ -1637,10 +1744,10 @@ private struct ColumnChartView: View {
                                     Text("\(count)")
                                         .font(.jakarta(10, weight: .semibold))
                                         .monospacedDigit()
-                                        .foregroundStyle(Color.sjMuted)
+                                        .foregroundStyle(theme.muted)
                                 }
                                 UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4)
-                                    .fill(Color.sjBlue)
+                                    .fill(theme.accent)
                                     .frame(height: count > 0 ? max(3, CGFloat(count) / CGFloat(maxCount) * 76) : 0)
                                     .frame(maxWidth: 24)
                             }
@@ -1648,18 +1755,18 @@ private struct ColumnChartView: View {
                         }
                     }
                     .frame(height: 96, alignment: .bottom)
-                    Rectangle().fill(Color.sjBorder).frame(height: 1)
+                    Rectangle().fill(theme.line).frame(height: 1)
                 }
                 if let mean {
                     GeometryReader { geo in
                         let x = geo.size.width * CGFloat(min(0.98, max(0.02, mean.pos)))
                         Rectangle()
-                            .fill(Color.sjInk.opacity(0.35))
+                            .fill(theme.ink.opacity(0.35))
                             .frame(width: 1)
                             .position(x: x, y: geo.size.height / 2)
                         Text(mean.label)
                             .font(.jakarta(10, weight: .semibold))
-                            .foregroundStyle(Color.sjMuted)
+                            .foregroundStyle(theme.muted)
                             .fixedSize()
                             .position(x: geo.size.width * CGFloat(min(0.9, max(0.1, mean.pos))), y: -8)
                     }
@@ -1671,7 +1778,7 @@ private struct ColumnChartView: View {
                     Text(label ?? " ")
                         .font(.jakarta(10))
                         .monospacedDigit()
-                        .foregroundStyle(Color.sjMuted.opacity(0.7))
+                        .foregroundStyle(theme.muted.opacity(0.7))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .frame(maxWidth: .infinity)
@@ -1716,6 +1823,7 @@ private struct StackedBarView: View {
 /// You-vs-community dumbbell on a fixed 0.5–5.0 track. Tap to reveal a
 /// tooltip pill with both exact values -- web's hover equivalent.
 private struct DumbbellView: View {
+    @Environment(\.tasteTheme) private var theme
     let user: Double
     let community: Double
 
@@ -1732,18 +1840,18 @@ private struct DumbbellView: View {
             let c = pos(community) * w
             let mid = (u + c) / 2
             ZStack {
-                Capsule().fill(Color.sjBorder.opacity(0.7))
+                Capsule().fill(theme.line.opacity(0.7))
                     .frame(height: 2)
-                Rectangle().fill(Color.sjMuted.opacity(0.4))
+                Rectangle().fill(theme.muted.opacity(0.4))
                     .frame(width: abs(u - c), height: 2)
                     .position(x: mid, y: geo.size.height / 2)
-                Circle().fill(Color.sjMuted.opacity(0.5))
+                Circle().fill(theme.muted.opacity(0.5))
                     .frame(width: 14, height: 14)
-                    .overlay(Circle().stroke(Color.sjSurface, lineWidth: 2))
+                    .overlay(Circle().stroke(theme.card, lineWidth: 2))
                     .position(x: c, y: geo.size.height / 2)
-                Circle().fill(Color.sjBlue)
+                Circle().fill(theme.accent)
                     .frame(width: 14, height: 14)
-                    .overlay(Circle().stroke(Color.sjSurface, lineWidth: 2))
+                    .overlay(Circle().stroke(theme.card, lineWidth: 2))
                     .position(x: u, y: geo.size.height / 2)
                 if showTip {
                     BinTooltip(text: "\(String(localized: "You")) \(String(format: "%.2f", user)) · \(String(localized: "Community")) \(String(format: "%.2f", community))")
@@ -1763,6 +1871,7 @@ private struct DumbbellView: View {
 /// Small tick row (1–5) above the standings' dumbbell track -- shared axis
 /// header, port of web's `DumbbellAxis`.
 private struct DumbbellAxisView: View {
+    @Environment(\.tasteTheme) private var theme
     private let ticks = [1, 2, 3, 4, 5]
     private func pos(_ v: Double) -> CGFloat { CGFloat(min(0.98, max(0.02, (v - 0.5) / 4.5))) }
 
@@ -1772,7 +1881,7 @@ private struct DumbbellAxisView: View {
                 Text("\(v)")
                     .font(.jakarta(12))
                     .monospacedDigit()
-                    .foregroundStyle(Color.sjMuted.opacity(0.6))
+                    .foregroundStyle(theme.muted.opacity(0.6))
                     .position(x: geo.size.width * pos(Double(v)), y: 8)
             }
         }
@@ -1785,15 +1894,16 @@ private struct DumbbellAxisView: View {
 /// Ink-on-page tooltip pill -- port of web's `BinTooltip`. Callers position it
 /// themselves via `.position()` inside a `GeometryReader`.
 private struct BinTooltip: View {
+    @Environment(\.tasteTheme) private var theme
     let text: String
 
     var body: some View {
         Text(text)
             .font(.jakarta(11, weight: .semibold))
-            .foregroundStyle(Color.sjCream)
+            .foregroundStyle(theme.inverseInk)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(Color.sjInk.opacity(0.9))
+            .background(theme.ink.opacity(0.9))
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .fixedSize()
             .allowsHitTesting(false)
@@ -1906,20 +2016,21 @@ private struct BinScrubRecognizer: UIGestureRecognizerRepresentable {
 /// reused by the score chart and the taste map's legend. Port of web's
 /// `RampLegend`.
 struct RampLegendView: View {
+    @Environment(\.tasteTheme) private var theme
     let label: String
     var width: CGFloat = 56
 
     var body: some View {
         HStack(spacing: 6) {
-            Text("1").font(.jakarta(10)).monospacedDigit().foregroundStyle(Color.sjMuted)
+            Text("1").font(.jakarta(10)).monospacedDigit().foregroundStyle(theme.muted)
             LinearGradient(
-                colors: (1...5).map { Spectrum.color(score: Double($0), lightness: 0.62, chromaScale: 1) },
+                colors: (1...5).map { theme.score(Double($0)) },
                 startPoint: .leading, endPoint: .trailing
             )
             .frame(width: width, height: 6)
             .clipShape(Capsule())
-            Text("5").font(.jakarta(10)).monospacedDigit().foregroundStyle(Color.sjMuted)
-            Text(label).font(.jakarta(10)).foregroundStyle(Color.sjMuted)
+            Text("5").font(.jakarta(10)).monospacedDigit().foregroundStyle(theme.muted)
+            Text(label).font(.jakarta(10)).foregroundStyle(theme.muted)
         }
     }
 }
@@ -1932,6 +2043,7 @@ struct RampLegendView: View {
 /// of a shaded band. Drag-scrub tooltip shows year · above▲ below▼. Port of
 /// web's `YearChart` (TasteCharts.tsx).
 private struct YearChartView: View {
+    @Environment(\.tasteTheme) private var theme
     let years: [TasteProfileResponse.TasteCharts.YearBin]
     let avgScore: Double
     let aboveLabel: String
@@ -1973,15 +2085,15 @@ private struct YearChartView: View {
             HStack {
                 Spacer(minLength: 0)
                 HStack(spacing: 5) {
-                    Circle().fill(Color.sjInk.opacity(0.4)).frame(width: 6, height: 6)
-                    Text(avgLabel).font(.jakarta(11, weight: .semibold)).foregroundStyle(Color.sjMuted)
-                    Text(String(format: "%.2f", avgScore)).font(.jakarta(11, weight: .semibold)).foregroundStyle(Color.sjInk)
+                    Circle().fill(theme.ink.opacity(0.4)).frame(width: 6, height: 6)
+                    Text(avgLabel).font(.jakarta(11, weight: .semibold)).foregroundStyle(theme.muted)
+                    Text(String(format: "%.2f", avgScore)).font(.jakarta(11, weight: .semibold)).foregroundStyle(theme.ink)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Color.sjSurface)
+                .background(theme.card)
                 .clipShape(Capsule())
-                .overlay(Capsule().stroke(Color.sjBorder.opacity(0.7), lineWidth: 1))
+                .overlay(Capsule().stroke(theme.line.opacity(0.7), lineWidth: 1))
             }
             GeometryReader { geo in
                 ZStack(alignment: .topLeading) {
@@ -1990,26 +2102,26 @@ private struct YearChartView: View {
                             ForEach(Array(years.enumerated()), id: \.offset) { i, y in
                                 HStack(alignment: .bottom, spacing: 2) {
                                     RoundedRectangle(cornerRadius: 2)
-                                        .fill(Color.sjBlue)
+                                        .fill(theme.accent)
                                         .frame(maxWidth: 11)
                                         .frame(height: barHeight(y.above))
                                         .opacity(hover == nil || hover == i ? 1 : 0.7)
                                     RoundedRectangle(cornerRadius: 2)
-                                        .fill(Self.belowColor)
+                                        .fill(theme.accentSoft)
                                         .frame(maxWidth: 11)
                                         .frame(height: barHeight(y.below))
                                         .opacity(hover == nil || hover == i ? 1 : 0.7)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .bottom)
-                                .background(hover == i ? Color.sjInk.opacity(0.05) : .clear)
+                                .background(hover == i ? theme.ink.opacity(0.05) : .clear)
                             }
                         }
                         .frame(height: 96, alignment: .bottom)
-                        Rectangle().fill(Color.sjBorder).frame(height: 1)
+                        Rectangle().fill(theme.line).frame(height: 1)
                     }
                     if years.count > 1 {
                         PaceTrendPath(values: pace, maxValue: Double(maxTotal))
-                            .stroke(Color.sjInk.opacity(0.45), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                            .stroke(theme.ink.opacity(0.45), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                             .frame(height: 96)
                     }
                     if let hover, years.indices.contains(hover) {
@@ -2029,7 +2141,7 @@ private struct YearChartView: View {
                     Text(i % tickEvery == 0 || i == years.count - 1 ? String(y.year) : "")
                         .font(.jakarta(9))
                         .monospacedDigit()
-                        .foregroundStyle(Color.sjMuted.opacity(0.7))
+                        .foregroundStyle(theme.muted.opacity(0.7))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .frame(maxWidth: .infinity)
@@ -2037,16 +2149,16 @@ private struct YearChartView: View {
             }
             HStack(spacing: 12) {
                 HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 2).fill(Color.sjBlue).frame(width: 10, height: 10)
-                    Text(aboveLabel).font(.jakarta(11)).foregroundStyle(Color.sjMuted)
+                    RoundedRectangle(cornerRadius: 2).fill(theme.accent).frame(width: 10, height: 10)
+                    Text(aboveLabel).font(.jakarta(11)).foregroundStyle(theme.muted)
                 }
                 HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 2).fill(Self.belowColor).frame(width: 10, height: 10)
-                    Text(belowLabel).font(.jakarta(11)).foregroundStyle(Color.sjMuted)
+                    RoundedRectangle(cornerRadius: 2).fill(theme.accentSoft).frame(width: 10, height: 10)
+                    Text(belowLabel).font(.jakarta(11)).foregroundStyle(theme.muted)
                 }
                 HStack(spacing: 6) {
-                    Rectangle().fill(Color.sjInk.opacity(0.45)).frame(width: 16, height: 2)
-                    Text(paceLabel).font(.jakarta(11)).foregroundStyle(Color.sjMuted)
+                    Rectangle().fill(theme.ink.opacity(0.45)).frame(width: 16, height: 2)
+                    Text(paceLabel).font(.jakarta(11)).foregroundStyle(theme.muted)
                 }
             }
             .padding(.top, 4)
@@ -2130,6 +2242,7 @@ private func monotonePath(_ points: [CGPoint]) -> Path {
 /// view -- port of web's `tr-bar` (`ScoreChart`, 0.7s per bar, 35ms stagger).
 /// Port of web's `ScoreChart`.
 private struct ScoreRampChartView: View {
+    @Environment(\.tasteTheme) private var theme
     let bins: [Int]
     let mean: (pos: Double, label: String)?
     let legend: String
@@ -2156,10 +2269,10 @@ private struct ScoreRampChartView: View {
                                             Text("\(count)")
                                                 .font(.jakarta(9, weight: .semibold))
                                                 .monospacedDigit()
-                                                .foregroundStyle(Color.sjMuted)
+                                                .foregroundStyle(theme.muted)
                                         }
                                         UnevenRoundedRectangle(topLeadingRadius: 3, topTrailingRadius: 3)
-                                            .fill(Spectrum.color(score: scoreAt(i), lightness: 0.62, chromaScale: hover == i ? 1 : 0.9))
+                                            .fill(theme.score(scoreAt(i)).opacity(hover == nil || hover == i ? 1 : 0.8))
                                             .frame(height: count > 0 ? max(3, CGFloat(count) / CGFloat(maxCount) * 76) : 0)
                                             .frame(maxWidth: 24)
                                             .scaleEffect(y: (grown || isTasteShareSnapshot) ? 1 : 0, anchor: .bottom)
@@ -2173,14 +2286,14 @@ private struct ScoreRampChartView: View {
                                 guard !grown, visible else { return }
                                 grown = true
                             }
-                            Rectangle().fill(Color.sjBorder).frame(height: 1)
+                            Rectangle().fill(theme.line).frame(height: 1)
                         }
                         if let mean {
                             let x = geo.size.width * CGFloat(min(0.98, max(0.02, mean.pos)))
-                            Rectangle().fill(Color.sjInk.opacity(0.35)).frame(width: 1).position(x: x, y: 44)
+                            Rectangle().fill(theme.ink.opacity(0.35)).frame(width: 1).position(x: x, y: 44)
                             Text(mean.label)
                                 .font(.jakarta(10, weight: .semibold))
-                                .foregroundStyle(Color.sjMuted)
+                                .foregroundStyle(theme.muted)
                                 .fixedSize()
                                 .position(x: geo.size.width * CGFloat(min(0.9, max(0.1, mean.pos))), y: -8)
                         }
@@ -2200,7 +2313,7 @@ private struct ScoreRampChartView: View {
                         Text(i % 2 == 1 ? String(format: "%g", scoreAt(i)) : "")
                             .font(.jakarta(10))
                             .monospacedDigit()
-                            .foregroundStyle(Color.sjMuted.opacity(0.7))
+                            .foregroundStyle(theme.muted.opacity(0.7))
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -2221,31 +2334,37 @@ private struct ScoreRampChartView: View {
 /// Animated radial donut gauge -- track in a faint tint, arc in accent,
 /// percentage + label centred. Port of web's `CanonGauge`.
 private struct CanonRadialGauge: View {
+    @Environment(\.tasteTheme) private var theme
     let pct: Double
     let label: String
+    var size: CGFloat = 180
 
     @State private var animatedPct: Double = 0
+    /// A share snapshot is drawn before `onAppear`'s animation runs, so it
+    /// takes the final value directly (the ring used to export empty).
+    @Environment(\.isTasteShareSnapshot) private var isTasteShareSnapshot
 
     var body: some View {
+        let line = size * 13 / 180
         ZStack {
-            Circle().stroke(Color.sjBlue.opacity(0.12), lineWidth: 13)
+            Circle().stroke(theme.accent.opacity(0.12), lineWidth: line)
             Circle()
-                .trim(from: 0, to: animatedPct)
-                .stroke(Color.sjBlue, style: StrokeStyle(lineWidth: 13, lineCap: .round))
+                .trim(from: 0, to: isTasteShareSnapshot ? min(1, max(0, pct)) : animatedPct)
+                .stroke(theme.accent, style: StrokeStyle(lineWidth: line, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             VStack(spacing: 4) {
                 Text("\(Int((pct * 100).rounded()))%")
-                    .font(.jakarta(34, weight: .black))
+                    .font(.jakarta(size * 34 / 180, weight: .black))
                     .monospacedDigit()
-                    .foregroundStyle(Color.sjInk)
+                    .foregroundStyle(theme.ink)
                 Text(label)
                     .font(.jakarta(11, weight: .semibold))
-                    .foregroundStyle(Color.sjMuted)
+                    .foregroundStyle(theme.muted)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 10)
             }
         }
-        .frame(width: 180, height: 180)
+        .frame(width: size, height: size)
         .onAppear {
             if UIAccessibility.isReduceMotionEnabled {
                 animatedPct = min(1, max(0, pct))
@@ -2263,6 +2382,7 @@ private struct CanonRadialGauge: View {
 /// port of web's `tr-bar` (`ActivitySpark`, 30ms stagger). Port of web's
 /// `ActivitySpark`.
 private struct ActivitySparkView: View {
+    @Environment(\.tasteTheme) private var theme
     let timeline: [TasteProfileResponse.TasteCharts.TimelineEntry]
     let peakIndex: Int?
     let monthLabel: (String) -> String
@@ -2279,7 +2399,7 @@ private struct ActivitySparkView: View {
                 HStack(alignment: .bottom, spacing: 2) {
                     ForEach(Array(timeline.enumerated()), id: \.offset) { i, m in
                         RoundedRectangle(cornerRadius: 2)
-                            .fill(i == peakIndex ? Color.sjBlue : (hover == i ? Color.sjBlue.opacity(0.6) : Color.sjBorder))
+                            .fill(i == peakIndex ? theme.accent : (hover == i ? theme.accent.opacity(0.6) : theme.line))
                             .frame(height: max(3, CGFloat(m.count) / CGFloat(maxCount) * 52))
                             .frame(maxWidth: .infinity)
                             .scaleEffect(y: (grown || isTasteShareSnapshot) ? 1 : 0, anchor: .bottom)
@@ -2377,6 +2497,7 @@ private struct RevealSection<Content: View>: View {
 /// A single top album renders as one static, non-orbiting card, mirroring
 /// web's `n === 1` branch.
 private struct HallOfFameView: View {
+    @Environment(\.tasteTheme) private var theme
     let albums: [TasteProfileResponse.TasteTopAlbum]
     let score: Double
 
@@ -2419,13 +2540,77 @@ private struct HallOfFameView: View {
     }
     private var front: TasteProfileResponse.TasteTopAlbum { albums[min(activeIndex, max(n - 1, 0))] }
 
+    @Environment(\.isTasteShareSnapshot) private var isTasteShareSnapshot
+
     var body: some View {
+        if isTasteShareSnapshot && n > 1 { shareGrid } else { live }
+    }
+
+    // ── Share card ──
+    // The live ring shows one tied album at a time and swipes; a picture
+    // can't, so the share card lays every tied album (at most 12) out as a
+    // grid -- titles under the covers while they're big enough to read.
+
+    private var shareGrid: some View {
+        let cols = n <= 4 ? 2 : (n <= 9 ? 3 : 4)
+        let spacing: CGFloat = cols == 2 ? 12 : 8
+        let side = min(136, (TasteShareLayout.contentWidth - spacing * CGFloat(cols - 1)) / CGFloat(cols))
+        // Plain stacks, not a LazyVGrid: lazy containers can come out blank
+        // under ImageRenderer.
+        let rows = stride(from: 0, to: n, by: cols).map { Array(albums[$0..<min($0 + cols, n)]) }
+        return VStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: cols < 4 ? 10 : spacing) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    HStack(alignment: .top, spacing: spacing) {
+                        ForEach(row, id: \.id) { gridCell($0, side: side, cols: cols) }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                Text(String(format: "%.1f", score))
+                    .font(.jakarta(14, weight: .black))
+                    .foregroundStyle(theme.scoreNumber(score))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+                    .background(theme.scoreFill(score))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                Text(String(format: String(localized: "%1$d albums tied at %2$@"), n, String(format: "%.1f", score)))
+                    .font(.jakarta(12))
+                    .foregroundStyle(theme.muted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.top, 4)
+    }
+
+    /// One grid cover; titled while there are 3 or fewer per row.
+    private func gridCell(_ album: TasteProfileResponse.TasteTopAlbum, side: CGFloat, cols: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            coverArt(album, frontAmount: 0)
+                .frame(width: side, height: side)
+            if cols < 4 {
+                Text(album.title)
+                    .font(.jakarta(cols == 2 ? 12 : 10.5, weight: .bold))
+                    .foregroundStyle(theme.ink)
+                    .lineLimit(1)
+            }
+            if cols == 2 {
+                Text(album.artist)
+                    .font(.jakarta(11))
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(1)
+            }
+        }
+        .frame(width: side, alignment: .leading)
+    }
+
+    private var live: some View {
         VStack(spacing: 10) {
             Text("Your #1 Album")
                 .font(.jakarta(10, weight: .black))
                 .kerning(1)
                 .textCase(.uppercase)
-                .foregroundStyle(Color.sjBlue.opacity(0.7))
+                .foregroundStyle(theme.accent.opacity(0.7))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // Raised on its own (offset, not layout) so the covers below
                 // stay exactly where they were.
@@ -2471,7 +2656,7 @@ private struct HallOfFameView: View {
                             goTo(i)
                         } label: {
                             Capsule()
-                                .fill(i == activeIndex ? Color.sjBlue : Color.sjMuted.opacity(0.35))
+                                .fill(i == activeIndex ? theme.accent : theme.muted.opacity(0.35))
                                 .frame(width: i == activeIndex ? 16 : 6, height: 6)
                                 .animation(.easeOut(duration: 0.25), value: activeIndex)
                         }
@@ -2482,7 +2667,7 @@ private struct HallOfFameView: View {
 
                 Text(String(format: String(localized: "%1$d albums tied at %2$@"), n, String(format: "%.1f", score)))
                     .font(.jakarta(11))
-                    .foregroundStyle(Color.sjMuted)
+                    .foregroundStyle(theme.muted)
             }
 
             // Front album's meta -- a single shared block below the ring/card
@@ -2491,19 +2676,19 @@ private struct HallOfFameView: View {
             VStack(spacing: 2) {
                 Text(front.title)
                     .font(.jakarta(14, weight: .bold))
-                    .foregroundStyle(Color.sjInk)
+                    .foregroundStyle(theme.ink)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                 Text(front.artist)
                     .font(.jakarta(12))
-                    .foregroundStyle(Color.sjMuted)
+                    .foregroundStyle(theme.muted)
                     .lineLimit(1)
                 Text(String(format: "%.1f", front.score))
                     .font(.jakarta(14, weight: .black))
-                    .foregroundStyle(Spectrum.number(front.score))
+                    .foregroundStyle(theme.scoreNumber(front.score))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 3)
-                    .background(Spectrum.fill(front.score))
+                    .background(theme.scoreFill(front.score))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .padding(.top, 2)
             }
@@ -2642,22 +2827,23 @@ private struct HallOfFameView: View {
     private func coverArt(_ album: TasteProfileResponse.TasteTopAlbum, frontAmount: Double) -> some View {
         Group {
             if let s = album.coverUrl, let url = URL(string: s) {
-                CachedImage(url: url) { Color.sjBorder }
+                CachedImage(url: url) { theme.line }
                     .scaledToFill()
             } else {
-                Color.sjBorder
+                theme.line
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(
             RoundedRectangle(cornerRadius: 14)
-                .stroke(Color.sjBlue.opacity(0.4 * frontAmount), lineWidth: 2)
+                .stroke(theme.accent.opacity(0.4 * frontAmount), lineWidth: 2)
         )
         .shadow(color: .black.opacity(0.04 + 0.10 * frontAmount), radius: 3 + 5 * frontAmount, y: 1 + 2 * frontAmount)
     }
 }
 
 private struct StatTileView<Content: View>: View {
+    @Environment(\.tasteTheme) private var theme
     let value: String
     let label: String
     /// Explanation of what the stat means -- web's hover tooltip ported as a
@@ -2666,6 +2852,7 @@ private struct StatTileView<Content: View>: View {
     @ViewBuilder var content: Content
 
     @State private var showTip = false
+    @Environment(\.isTasteShareSnapshot) private var isTasteShareSnapshot
 
     init(value: String, label: String, tip: String? = nil, @ViewBuilder content: () -> Content = { EmptyView() }) {
         self.value = value
@@ -2679,8 +2866,8 @@ private struct StatTileView<Content: View>: View {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(value)
                     .font(.jakarta(28, weight: .black))
-                    .foregroundStyle(Color.sjInk)
-                if tip != nil {
+                    .foregroundStyle(theme.ink)
+                if tip != nil, !isTasteShareSnapshot {
                     Spacer(minLength: 0)
                     Button {
                         Haptics.selection()
@@ -2688,19 +2875,19 @@ private struct StatTileView<Content: View>: View {
                     } label: {
                         Image(systemName: "info.circle")
                             .font(.system(size: 13))
-                            .foregroundStyle(Color.sjMuted.opacity(0.55))
+                            .foregroundStyle(theme.muted.opacity(0.55))
                     }
                     .buttonStyle(.plain)
                 }
             }
             Text(label)
                 .font(.jakarta(12.5))
-                .foregroundStyle(Color.sjMuted)
+                .foregroundStyle(theme.muted)
             content
             if showTip, let tip {
                 Text(tip)
                     .font(.jakarta(10.5))
-                    .foregroundStyle(Color.sjMuted)
+                    .foregroundStyle(theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 4)
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -2709,14 +2896,15 @@ private struct StatTileView<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 18)
         .padding(.vertical, 22)
-        .background(Color.sjSurface)
+        .background(theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.sjBorder.opacity(0.6), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(theme.cardStroke, lineWidth: 1))
     }
 }
 
 /// Wrapping chip row (disliked genres).
 private struct FlowChips: View {
+    @Environment(\.tasteTheme) private var theme
     let items: [String]
 
     var body: some View {
@@ -2724,11 +2912,11 @@ private struct FlowChips: View {
             ForEach(items, id: \.self) { item in
                 Text(item)
                     .font(.jakarta(12.5))
-                    .strikethrough(true, color: Color.sjMuted.opacity(0.5))
-                    .foregroundStyle(Color.sjMuted)
+                    .strikethrough(true, color: theme.muted.opacity(0.5))
+                    .foregroundStyle(theme.muted)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(Color.sjBorder.opacity(0.5))
+                    .background(theme.line.opacity(0.5))
                     .clipShape(Capsule())
             }
         }
@@ -2804,7 +2992,8 @@ enum TasteViz {
     }
 
     /// Scenes keep fixed palette slots (color follows the entity, not rank).
-    static func sceneShares(_ mix: TasteProfileResponse.TasteCharts.SceneMix?)
+    static func sceneShares(_ mix: TasteProfileResponse.TasteCharts.SceneMix?,
+                            color: (Int) -> Color = TasteViz.color)
         -> [(label: String, share: Double, color: Color)] {
         guard let mix, mix.total > 0 else { return [] }
         let entries: [(String, Int, Int)] = [

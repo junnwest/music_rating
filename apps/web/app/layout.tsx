@@ -14,9 +14,18 @@ const jakarta = Plus_Jakarta_Sans({
   variable: '--font-jakarta',
 });
 
+// Descriptive on purpose (2026-11-12): the old title/description ("sillajuku" / "Every record
+// you've loved.") never said music, albums or ratings, so the homepage had nothing to rank on for
+// "music rating app"-type searches. Pages with their own generateMetadata (album, artist, charts,
+// mix, profile) override this; the rest inherit it.
+// Kept within Naver Search Advisor's limits (title <= 40 chars, description <= 80). The homepage
+// has its own en/ko version in app/(main)/page.tsx.
+const SITE_TITLE = 'sillajuku — Rate albums, map your taste';
+const SITE_DESCRIPTION = 'Rate and review albums, see community scores, and map your music taste.';
+
 export const metadata: Metadata = {
-  title: 'sillajuku',
-  description: 'Every record you\'ve loved.',
+  title: SITE_TITLE,
+  description: SITE_DESCRIPTION,
   // www, not the bare apex -- sillajuku.com 307-redirects to www.sillajuku.com at the
   // infrastructure level, so the bare apex is never actually where content is served from.
   // Matters beyond cosmetics: Google's sitemap fetcher (unlike a browser) doesn't reliably
@@ -24,20 +33,23 @@ export const metadata: Metadata = {
   // Console -- confirmed live (apex returns 307, www returns 200 directly, no hop).
   metadataBase: new URL('https://www.sillajuku.com'),
   openGraph: {
-    title: 'sillajuku',
-    description: 'Every record you\'ve loved.',
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
     url: 'https://www.sillajuku.com',
     siteName: 'sillajuku',
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'sillajuku',
-    description: 'Every record you\'ve loved.',
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
   },
   // Safari's Smart App Banner: "Open" if the app is installed, "Get" if not. Complements
   // IosAppRedirect, which only fires once per session.
   itunes: { appId: '6785741603' },
+  // Naver Search Advisor ownership check (2026-11-16). A public token, not
+  // a secret -- removing it un-verifies the site in Search Advisor.
+  verification: { other: { 'naver-site-verification': '4fdce961fdfeedd0ce54d3d306cfe14916a09153' } },
 };
 
 // Site-wide Organization markup (not homepage-only) -- this represents the publisher/brand
@@ -52,8 +64,12 @@ const organizationJsonLd = {
   '@context': 'https://schema.org',
   '@type': 'Organization',
   name: 'sillajuku',
+  alternateName: '실라주쿠',
   url: 'https://www.sillajuku.com',
   logo: 'https://www.sillajuku.com/logo-flower.png',
+  // Official channels. Naver Search Advisor's 연관 채널 only accepts a channel listed here, and
+  // Google uses it for the Knowledge Panel. Add new accounts here before registering them there.
+  sameAs: ['https://www.instagram.com/sillajukukr/'],
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

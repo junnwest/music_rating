@@ -864,9 +864,32 @@ class SearchViewModel {
         // The fast group is in -- stop the spinner while songs stream in.
         isSearching = false
 
-        let songs = await songsTask
+        let songSearch = await songsTask
         guard generation == searchGeneration else { return }
-        songResults = songs
+        songResults = songSearch.songs
+
+        // "Song + artist" hits put the song's album at the top of Albums
+        // (2026-11-07: "hero family of the year" should bring up Loma Vista,
+        // the album with "Hero", not only list the song). Full albums ahead
+        // of EPs and singles; albums already in the list move up rather than
+        // repeat. Title-only song matches don't touch Albums -- too loose.
+        if !songSearch.matchedReleaseIds.isEmpty {
+            let fetched: [Release] = (try? await supabase
+                .from("release_groups")
+                .select("id, title, artist_display, cover_url, release_group_type, first_release_date, native_title, primary_artist_id")
+                .in("id", values: songSearch.matchedReleaseIds.map(\.uuidString))
+                .execute()
+                .value) ?? []
+            guard generation == searchGeneration else { return }
+            let typeRank = ["album": 0, "ep": 1, "single": 2]
+            let order = Dictionary(songSearch.matchedReleaseIds.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+            let promoted = fetched.sorted {
+                let a = typeRank[$0.releaseType?.lowercased() ?? ""] ?? 3, b = typeRank[$1.releaseType?.lowercased() ?? ""] ?? 3
+                return a != b ? a < b : (order[$0.id] ?? 0) < (order[$1.id] ?? 0)
+            }
+            let promotedIds = Set(promoted.map(\.id))
+            albumResults = promoted + albumResults.filter { !promotedIds.contains($0.id) }
+        }
 
         // When the catalog returns NOTHING for a real query, log a search miss. This is the
         // demand signal that drives MB-gap recovery: the pipeline recovers an artist from Deezer
@@ -877,6 +900,24 @@ class SearchViewModel {
             Task { try? await supabase.from("search_misses")
                 .insert(SearchMiss(query: missQuery, type: "ios_search", db_count: 0))
                 .execute() }
+        } else if albumResults.isEmpty && songResults.isEmpty {
+            // A PARTIAL miss (2026-11-07): artists came back but no album or
+            // song did -- usually a "song + artist" query whose artist isn't
+            // in the catalog, so the artist search only found loose matches
+            // ("hero family of the year" → Sly & the Family Stone). The
+            // pipeline looks for an exact artist name inside the query
+            // (`artistSpanOf` in scripts/pipeline.ts). Logged only once the
+            // query has settled for 1.5s, so half-typed prefixes ("hero
+            // family of th") don't each become a row.
+            let missQuery = q.lowercased()
+            let artistCount = artistResults.count
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                guard generation == searchGeneration else { return }
+                try? await supabase.from("search_misses")
+                    .insert(SearchMiss(query: missQuery, type: "ios_search_partial", db_count: artistCount))
+                    .execute()
+            }
         }
     }
 
@@ -892,26 +933,64 @@ class SearchViewModel {
         lastLoggedQuery = q
         struct LogBody: Encodable { let query: String; let platform: String }
         await WebAPI.post("/api/search/popular", body: LogBody(query: q, platform: "ios"))
+        logNearMiss(q)
+    }
+
+    // NEAR MISS: results came back, but none of them is the thing typed. search() only logs a miss
+    // when every section is empty, so a real gap hid behind partial matches: "earfzilla" (2026-11-16,
+    // an Irish rapper MB has but we didn't) matched other names' fragments and was never logged, so
+    // the misses lane never looked for him. Logged here, on the settled debounce, not in search():
+    // that one fires on every 300ms pause and would log prefixes ("earf", "earfz").
+    //
+    // Safe to widen because the misses lane (scripts/pipeline.ts tryMisses) skips names we already
+    // hold, needs a confident unambiguous MB match, and only takes its Deezer fallback when
+    // db_count is 0 -- this logs the real result count, so it never triggers that fallback.
+    // Exact-title hits on albums/songs also count as found: "pirouette" is an album, not a gap.
+    private func logNearMiss(_ q: String) {
+        guard !isSearching, query.trimmingCharacters(in: .whitespaces) == q else { return }
+        let total = albumResults.count + artistResults.count + songResults.count
+        guard total > 0 else { return }   // the all-empty case is search()'s own miss
+        let norm = { (s: String) in s.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let nq = norm(q)
+        guard !nq.isEmpty else { return }
+        let artistHit = artistResults.contains { a in
+            ([a.name, a.nameNative].compactMap { $0 } + (a.aliases ?? [])).contains { norm($0) == nq }
+        }
+        let titleHit = albumResults.contains { r in
+            [r.title, r.titleNative].compactMap { $0 }.contains { norm($0) == nq }
+        } || songResults.contains { norm($0.title) == nq }
+        guard !artistHit && !titleHit else { return }
+        let missQuery = q.lowercased()
+        Task { try? await supabase.from("search_misses")
+            .insert(SearchMiss(query: missQuery, type: "ios_search_near", db_count: total))
+            .execute() }
     }
 
     // Raced against a timeout below -- this step alone has no dedicated
     // search RPC yet (unlike albums/artists) and is the one that measured
     // as unreliably slow; capping it keeps one bad song lookup from making
     // the whole search feel hung even after album/artist results are back.
-    private func fetchSongResults(_ q: String) async -> [SongResult] {
-        await withTaskGroup(of: [SongResult]?.self) { group in
+    /// Song results, plus the albums of the "song + artist" hits
+    /// (`search_songs_title_artist`), in hit order -- see `search()`.
+    struct SongSearch {
+        var songs: [SongResult] = []
+        var matchedReleaseIds: [UUID] = []
+    }
+
+    private func fetchSongResults(_ q: String) async -> SongSearch {
+        await withTaskGroup(of: SongSearch?.self) { group in
             group.addTask { await self.fetchSongResultsRaw(q) }
             group.addTask {
                 try? await Task.sleep(for: .seconds(2))
                 return nil
             }
-            let winner = (await group.next() ?? nil) ?? []
+            let winner = (await group.next() ?? nil) ?? SongSearch()
             group.cancelAll()
             return winner
         }
     }
 
-    private func fetchSongResultsRaw(_ q: String) async -> [SongResult] {
+    private func fetchSongResultsRaw(_ q: String) async -> SongSearch {
         // Step 1 — match recordings by title
         struct RecordingHit: Codable, Identifiable {
             let id: UUID; let title: String; let artistDisplay: String?
@@ -956,7 +1035,8 @@ class SearchViewModel {
             hits = titleArtistHits + hits.filter { !seen.contains($0.id) }
         }
 
-        guard !hits.isEmpty else { return [] }
+        guard !hits.isEmpty else { return SongSearch() }
+        let titleArtistIds = Set(titleArtistHits.map(\.id))
 
         // Step 2 — get release group info for these recordings via release_tracks
         struct RTRow: Codable {
@@ -993,7 +1073,7 @@ class SearchViewModel {
                 rgMap[row.recordingId] = rg
             }
         }
-        return hits.compactMap { hit in
+        let songs: [SongResult] = hits.compactMap { hit in
             guard let rg = rgMap[hit.id] else { return nil }
             return SongResult(id: hit.id, title: hit.title, artists: hit.artistDisplay,
                               releases: SongResult.SongRelease(
@@ -1001,6 +1081,15 @@ class SearchViewModel {
                                   artist: rg.artistDisplay ?? "", coverUrl: rg.coverUrl),
                               score: hit.score)
         }
+        // Every album a title+artist hit appears on (not just the one the
+        // song row shows): "Hero" is both a single and a Loma Vista track.
+        var matched: [UUID] = []
+        for hit in hits where titleArtistIds.contains(hit.id) {
+            for row in rtRows where row.recordingId == hit.id {
+                if let id = row.releases?.releaseGroups?.id, !matched.contains(id) { matched.append(id) }
+            }
+        }
+        return SongSearch(songs: songs, matchedReleaseIds: Array(matched.prefix(6)))
     }
 }
 

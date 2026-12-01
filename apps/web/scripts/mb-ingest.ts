@@ -7,12 +7,14 @@
 import { randomUUID } from 'crypto';
 import {
   searchArtists, getArtist, browseReleaseGroups, browseArtistReleases, browseArtistReleasesDetailed,
-  countArtistReleaseGroups,
+  countArtistReleaseGroups, browseReleaseGroupEditions, MbUnavailableError, releaseGroupStatus,
   type MbArtistCandidate, type MbArtistDetail, type MbReleaseGroup, type MbArtistRelease, type MbTrack,
   type MbCredit,
 } from './mb-client';
-import { getDB, normalizeStr, detectLanguage, saneReleaseDate, type DB } from './itunes-ingest-core';
-import { MB_ARTIST_OVERRIDES } from './mb-overrides';
+import { getDB, normalizeStr, detectLanguage, saneReleaseDate, releaseGroupKey, type DB } from './itunes-ingest-core';
+import { MB_ARTIST_OVERRIDES, MB_REJECTED_RELEASE_GROUPS } from './mb-overrides';
+import { datesCompatible, durationsMatch, editionMismatch, sameRecordEvidence } from './twin-match';
+import { judgeJunk, isPromoOnly, isNoLabel } from './junk-rule';
 import { writeSourceGenresBestEffort, type SourceGenreInput } from '../lib/genres/sourceWriter';
 import { writeMbArtistGenresBestEffort } from '../lib/genres/artistEvidence';
 
@@ -71,6 +73,7 @@ export function mbTypeToGroupType(primaryType: string | null, secondaryTypes: st
   if (s.includes('soundtrack')) return 'soundtrack';
   if (s.includes('compilation')) return 'compilation';
   if (s.includes('live')) return 'live';
+  if (s.includes('mixtape/street')) return 'mixtape'; // migration 20261125000000
   switch ((primaryType ?? '').toLowerCase()) {
     case 'album':  return 'album';
     case 'ep':     return 'ep';
@@ -230,6 +233,23 @@ function pickNative(detail: MbArtistDetail): string | null {
   return null;
 }
 
+/** A release dated within the last RECENT_DAYS, or in the future. MusicBrainz data for such a release is
+ *  still settling: editions, tracklists and cover art get added in the weeks around the release date. */
+export const RECENT_DAYS = 45;
+export function isRecentDate(d: string | null | undefined): boolean {
+  if (!d) return false;
+  const t = Date.parse(d.length === 4 ? `${d}-12-31` : d.length === 7 ? `${d}-28` : d);
+  return Number.isFinite(t) && t >= Date.now() - RECENT_DAYS * 86_400_000;
+}
+
+/** HEAD-check a URL (following CAA's redirects). Any network failure counts as not resolving. */
+async function urlResolves(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(15_000) });
+    return res.ok;
+  } catch { return false; }
+}
+
 const rankCountry = (c: string | null) => (c === 'KR' ? 0 : c === 'JP' ? 1 : c === 'US' ? 2 : 3);
 
 // Representative edition: Official → earliest date → region KR>JP>US → most complete.
@@ -273,6 +293,7 @@ async function findOrCreateArtistByMbid(db: DB, detail: MbArtistDetail): Promise
       await db.from('artists').update({ country: detail.country })
         .eq('id', existing.artist_id).is('country', null);
     }
+    await healArtistNames(db, existing.artist_id as string, detail);
     return { id: existing.artist_id as string, isNew: false };
   }
 
@@ -307,21 +328,210 @@ async function findOrCreateArtistByMbid(db: DB, detail: MbArtistDetail): Promise
     return { id: winner, isNew: false };
   }
 
+  await upsertMbAliases(db, id, detail);
+  return { id, isNew: true };
+}
+
+/** Latin diacritics stripped (é → e, ø → o, ß → ss); anything else unchanged. Hangul is NOT touched:
+ *  NFD decomposes syllables into jamo, so only combining marks (U+0300–036F) are removed and the
+ *  result is re-composed. */
+export function foldAccents(s: string): string {
+  return (s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').normalize('NFC')
+    .replace(/ø/g, 'o').replace(/Ø/g, 'O').replace(/ß/g, 'ss').replace(/æ/g, 'ae').replace(/Æ/g, 'AE')
+    .replace(/đ/g, 'd').replace(/Đ/g, 'D').replace(/ł/g, 'l').replace(/Ł/g, 'L');
+}
+
+async function upsertMbAliases(db: DB, artistId: string, detail: MbArtistDetail): Promise<void> {
   const seen = new Set<string>();
-  const aliasRows = [{ name: detail.name, locale: null as string | null, primary: true }, ...detail.aliases]
+  const named = [{ name: detail.name, locale: null as string | null, primary: true }, ...detail.aliases];
+  // ACCENT-FREE VARIANTS. normalize_text() keeps diacritics, so "rose" never found ROSÉ and "beyonce"
+  // never found Beyoncé (reported 2026-11-30). Folding inside normalize_text would mean rebuilding ten
+  // expression indexes (one UNIQUE), so the folded spelling is stored as one more alias instead; both
+  // search paths read artist_aliases.
+  const folded = named.map(a => ({ name: foldAccents(a.name), locale: null as string | null, primary: false }))
+    .filter(f => f.name && !named.some(a => a.name === f.name));
+  const aliasRows = [...named, ...folded]
     .filter(a => a.name && !seen.has(a.name) && seen.add(a.name))
     .map(a => ({
-      artist_id: id, alias: a.name, alias_norm: normalizeStr(a.name),
+      artist_id: artistId, alias: a.name, alias_norm: normalizeStr(a.name),
       locale: a.locale ?? null, script: scriptOf(a.name),
       primary_for_locale: !!a.primary, source: 'musicbrainz',
     }));
   if (aliasRows.length) {
     await db.from('artist_aliases').upsert(aliasRows, { onConflict: 'artist_id,alias', ignoreDuplicates: true });
   }
-  return { id, isNew: true };
 }
 
-async function findOrCreateReleaseGroup(db: DB, rg: MbReleaseGroup, primaryArtistId: string): Promise<string> {
+/**
+ * Keep an EXISTING artist's aliases and native name in step with MusicBrainz.
+ *
+ * Aliases used to be written only when the artist row was created. MusicBrainz editors add native-script
+ * aliases later, so an artist ingested before that stayed findable only by its Latin name. Reported
+ * 2026-11-16: Bassagong was ingested 06-30 with the single alias "Bassagong"; MB now carries the primary
+ * ko_KR alias 뱃사공, and searching 뱃사공 returned nothing. Additive only: new aliases are inserted
+ * (existing rows untouched) and name_native is filled only while it is NULL, so a curated value is never
+ * overwritten. Uses the getArtist() response the caller already holds -- no extra MB request.
+ */
+export async function healArtistNames(db: DB, artistId: string, detail: MbArtistDetail): Promise<void> {
+  try {
+    await upsertMbAliases(db, artistId, detail);
+    const native = pickNative(detail);
+    if (native) {
+      await db.from('artists').update({ name_native: native, native_language: detectLanguage(native) })
+        .eq('id', artistId).is('name_native', null);
+    }
+  } catch (e) {
+    console.warn(`  [names] ${detail.name}: ${(e as Error).message}`);  // best-effort: never fails an ingest
+  }
+}
+
+/* ADOPTING AN UNLINKED TWIN instead of inserting a duplicate.
+ *
+ * The iTunes/Deezer/Spotify lanes add releases MusicBrainz doesn't have yet, with
+ * mb_release_group_id NULL. reconcile-itunes-mb.ts was meant to fill in that id before MB's version
+ * arrived, but it runs once a day, and the newreleases + freshness lanes re-poll an artist as soon
+ * as MB changes. When an MB editor bulk-adds a discography, the re-poll wins the race and every
+ * release we already held gets a second row. Swings, 2026-11-09: MB went from 18 to 64 groups and
+ * one re-poll added 38 groups, almost all twins of iTunes rows held since 09-25. Measured across the
+ * catalog on 2026-11-24: 1,116 such pairs over 509 artists.
+ *
+ * So the writer adopts the twin itself, which is exactly what reconcile would have done. The match
+ * is deliberately narrower than the reverted attempt described in dedup-by-duration.ts (artist +
+ * title + 31 days, over ALL rows: 240 real of 10,019). Only rows that are unlinked AND from another
+ * source are eligible, which is the population reconcile was built for:
+ *   - same primary artist, title key equal (title or native_title on our side),
+ *   - first release dates within 7 days,
+ *   - same group type OR an MB edition with the same track count (iTunes types "Fire" an album,
+ *     MB an EP; Sexplosion!'s album/13 vs single/4 fails both),
+ *   - exactly one such row; anything ambiguous falls through to a normal insert.
+ * Checked against track durations on the 1,116 existing pairs: 1,103 pass, and 1,054 of the
+ * 1,084 that have durations on the iTunes side agree track for track. The rest have the same
+ * title, date and track count, with no durations on the MB side to compare.
+ */
+export interface UnlinkedTwin {
+  id: string; title: string; keys: string[]; type: string; date: string | null; tracks: number;
+  durations: (number | null)[]; // the fullest edition's track durations, in order
+  trackTitles: string[];        // ...and its track titles, same order
+}
+export async function loadUnlinkedTwins(db: DB, artistId: string): Promise<UnlinkedTwin[]> {
+  const { data, error } = await db.from('release_groups')
+    .select('id, title, native_title, release_group_type, first_release_date, releases(total_tracks, release_tracks(position, recordings(duration_ms, title)))')
+    .eq('primary_artist_id', artistId).is('mb_release_group_id', null).in('source', ['itunes', 'deezer', 'spotify']);
+  if (error) { console.warn(`  [adopt] twin lookup failed: ${error.message}`); return []; } // never fails an ingest
+  return (data ?? []).map((g: any) => {
+    const rels = (g.releases ?? []) as { total_tracks: number | null; release_tracks: any[] }[];
+    const fullest = [...rels].sort((a, b) => (b.release_tracks?.length ?? 0) - (a.release_tracks?.length ?? 0))[0];
+    const ordered = [...(fullest?.release_tracks ?? [])].sort((a, b) => a.position - b.position);
+    return {
+      id: g.id,
+      title: g.title,
+      keys: [g.title, g.native_title].filter(Boolean).map((t: string) => releaseGroupKey(t)),
+      type: g.release_group_type,
+      date: g.first_release_date,
+      tracks: Math.max(0, ...rels.map(r => r.total_tracks ?? 0)),
+      durations: ordered.map(t => t.recordings?.duration_ms ?? null),
+      trackTitles: ordered.map(t => t.recordings?.title ?? ''),
+    };
+  });
+}
+
+/**
+ * The unlinked row this MB group should adopt, or null. Two independent rules, each requiring a
+ * UNIQUE hit (see the ADOPTING note above and twin-match.ts for the measurements):
+ *   1. title key + date within 7 days (or a year-only date in the same year) + same type or
+ *      same track count;
+ *   2. otherwise DURATIONS: an MB edition and the twin agree track for track both ways, dates
+ *      compatible (±45 d / year-only), same count, and neither title alone marks an edition. This is
+ *      the English/Korean case (꿈의 팝송 / "Pop Song of the Dream") that no title rule can see.
+ */
+export function pickTwin(
+  rg: MbReleaseGroup, eds: { trackCount: number; tracks?: { lengthMs: number | null; title?: string }[] }[], twins: UnlinkedTwin[],
+): UnlinkedTwin | null {
+  const key = releaseGroupKey(rg.title || '');
+  const date = padDate(rg.firstReleaseDate);
+  if (!key || !date) return null;
+  const type = mbTypeToGroupType(rg.primaryType, rg.secondaryTypes);
+  const counts = new Set(eds.map(e => e.trackCount).filter(n => n > 0));
+  const byTitle = twins.filter(t =>
+    t.keys.includes(key) && t.date !== null && datesCompatible(t.date, date, 7)
+    && (t.type === type || (t.tracks > 0 && counts.has(t.tracks))));
+  if (byTitle.length === 1) return byTitle[0];
+  if (byTitle.length > 1) return null; // ambiguous: insert normally, the dedup lane can look later
+
+  if (type === 'compilation') return null; // compilations share recordings legitimately
+  // Durations alone also match another-language recording of the same set (Vicky Leandros) or a
+  // chance one-track collision (Lil Jon), so the matching edition must also show sameRecordEvidence.
+  const byAudio = twins.filter(t =>
+    datesCompatible(t.date, date) && !editionMismatch(t.title, rg.title || '')
+    && eds.some(e => {
+      const tr = e.tracks ?? [];
+      return durationsMatch(tr.map(x => x.lengthMs), t.durations)
+        && sameRecordEvidence(rg.title || '', t.title, tr.map(x => x.title ?? ''), t.trackTitles, date, t.date);
+    }));
+  return byAudio.length === 1 ? byAudio[0] : null;
+}
+
+/* MUSICBRAINZ'S OWN DUPLICATES. MB sometimes holds one record as two release groups, usually one
+ * entered under the Korean title and one under the English (Ailee: "Triangle (Original Soundtrack)
+ * Part.1" / "트라이앵글 OST Part.1", both MB). Upserting by MBID ingests both. The web audit of
+ * 2026-11-24 kept finding this as "two MB release groups not merged".
+ *
+ * A NEW MB group (not yet held) is compared with this artist's MB groups written earlier in the same
+ * ingest, using the twin rule (twin-match.ts: durations both ways, sameRecordEvidence, compatible
+ * dates, no edition word on one side, not a compilation, unique). On a match its MBID goes into
+ * release_group_mbid_aliases pointing at the survivor, which is exactly what dedup-by-duration writes
+ * when it merges two MB groups, so every later re-poll skips it too (loadAliasedMbids).
+ * Groups we already hold are left to the merge tool; this only stops new ones. */
+interface SeenMbGroup {
+  groupId: string; title: string; date: string | null; type: string;
+  eds: { tracks?: { lengthMs: number | null; title?: string }[] }[];
+}
+async function loadHeldMbids(db: DB, artistId: string): Promise<Set<string>> {
+  const { data } = await db.from('release_groups').select('mb_release_group_id')
+    .eq('primary_artist_id', artistId).not('mb_release_group_id', 'is', null);
+  return new Set((data ?? []).map((r: any) => r.mb_release_group_id as string));
+}
+export function pickMbDuplicate(
+  rg: MbReleaseGroup, eds: { tracks?: { lengthMs: number | null; title?: string }[] }[], seen: SeenMbGroup[],
+): SeenMbGroup | null {
+  const date = padDate(rg.firstReleaseDate);
+  const type = mbTypeToGroupType(rg.primaryType, rg.secondaryTypes);
+  if (!date || type === 'compilation') return null;
+  const hits = seen.filter(s => s.type !== 'compilation' && datesCompatible(s.date, date)
+    && !editionMismatch(s.title, rg.title || '')
+    && eds.some(e => s.eds.some(o => {
+      const a = e.tracks ?? [], b = o.tracks ?? [];
+      return durationsMatch(a.map(x => x.lengthMs), b.map(x => x.lengthMs))
+        && sameRecordEvidence(rg.title || '', s.title, a.map(x => x.title ?? ''), b.map(x => x.title ?? ''), date, s.date);
+    })));
+  return hits.length === 1 ? hits[0] : null;
+}
+async function rememberMbDuplicate(db: DB, mbid: string, survivorId: string): Promise<boolean> {
+  const { error } = await db.from('release_group_mbid_aliases')
+    .upsert({ mb_release_group_id: mbid, release_group_id: survivorId, reason: 'mb-duplicate-at-ingest' }, { onConflict: 'mb_release_group_id' });
+  if (error) { console.warn(`  [mb-dup] alias write failed (${error.message}); ingesting normally`); return false; }
+  return true;
+}
+
+async function findOrCreateReleaseGroup(
+  db: DB, rg: MbReleaseGroup, primaryArtistId: string,
+  adopt?: { eds: { trackCount: number; tracks?: { lengthMs: number | null; title?: string }[] }[]; twins: UnlinkedTwin[] },
+): Promise<string> {
+  if (adopt?.twins.length) {
+    const { data: held } = await db.from('release_groups').select('id').eq('mb_release_group_id', rg.id).maybeSingle();
+    if (held) return held.id as string;
+    const twin = pickTwin(rg, adopt.eds, adopt.twins);
+    if (twin) {
+      const { data: linked, error } = await db.from('release_groups').update({ mb_release_group_id: rg.id })
+        .eq('id', twin.id).is('mb_release_group_id', null).select('id');
+      if (!error && linked?.length) {
+        adopt.twins.splice(adopt.twins.indexOf(twin), 1); // one MB group per twin
+        console.log(`  [adopt] "${rg.title}" → existing ${twin.id.slice(0, 8)} (linked, no duplicate)`);
+        return twin.id;
+      }
+      // Lost a race or hit the unique index: fall through to the normal path.
+    }
+  }
   const id = randomUUID();
   const { error: upErr } = await db.from('release_groups').upsert({
     id,
@@ -411,10 +621,47 @@ async function findOrCreateRecording(db: DB, t: MbTrack, primaryArtistId: string
   return data.id;
 }
 
+/**
+ * The same rows the per-track loop in ingestEditionFromPrefetched writes, in three statements
+ * instead of three per track. Measured on the repair run, with the database a continent away: a
+ * 16-track album took ~35s track by track, which put 2,978 groups at over a day. Used by the repair
+ * path only; the pipeline's ingest loop is unchanged.
+ */
+async function writeTracksBatched(db: DB, releaseDbId: string, tracks: MbTrack[], primaryArtistId: string): Promise<number> {
+  const seenRec = new Set<string>();   // a recording appears once per release (UNIQUE(release_id, recording_id))
+  const uniq = tracks.filter(t => t.recordingId && !seenRec.has(t.recordingId) && seenRec.add(t.recordingId));
+  if (!uniq.length) return 0;
+  const { error: upErr } = await db.from('recordings').upsert(uniq.map(t => ({
+    id: randomUUID(),
+    mb_recording_id: t.recordingId,
+    primary_artist_id: primaryArtistId,
+    artist_display: t.artistCredit || '(unknown)',
+    title: t.recordingTitle || t.title || '(untitled)',
+    isrc: t.isrcs[0] ?? null,
+    duration_ms: t.lengthMs,
+    source: 'musicbrainz',
+  })), { onConflict: 'mb_recording_id', ignoreDuplicates: true });
+  if (upErr) throw new Error(`recordings upsert (release ${releaseDbId}): ${upErr.message}`);
+  const idByMbid = new Map<string, string>();
+  for (let i = 0; i < uniq.length; i += 80) {
+    const { data, error } = await db.from('recordings').select('id, mb_recording_id')
+      .in('mb_recording_id', uniq.slice(i, i + 80).map(t => t.recordingId));
+    if (error) throw new Error(`recordings resolve (release ${releaseDbId}): ${error.message}`);
+    for (const r of (data ?? []) as any[]) idByMbid.set(r.mb_recording_id, r.id);
+  }
+  const rows = uniq.filter(t => idByMbid.has(t.recordingId))
+    .map(t => ({ release_id: releaseDbId, recording_id: idByMbid.get(t.recordingId)!, position: t.position, disc_number: t.discNumber }));
+  const { error: rtErr } = await db.from('release_tracks')
+    .upsert(rows, { onConflict: 'release_id,disc_number,position', ignoreDuplicates: true });
+  if (rtErr) throw new Error(`release_tracks upsert (release ${releaseDbId}): ${rtErr.message}`);
+  return rows.length;
+}
+
 // Insert the representative edition + its recordings/release_tracks from PRE-FETCHED
 // editions (no per-RG MB calls — tracks already came with the bulk artist-releases fetch).
 async function ingestEditionFromPrefetched(
   db: DB, rgId: string, rg: MbReleaseGroup, primaryArtistId: string, editions: MbArtistRelease[],
+  batched = false,
 ): Promise<number> {
   if (editions.length === 0) return 0;
   const rep = pickRepresentative(editions);
@@ -430,9 +677,18 @@ async function ingestEditionFromPrefetched(
   // front even though an edition does; HEAD-checking here would add a ~1.5s CAA redirect per
   // release group and is not worth it inside the ingest loop, so repairing that residue is the
   // covers backfill's job (it already HEAD-checks) rather than ingest's.
-  const coverUrl = rep.coverFront
+  //
+  // EXCEPT FOR A RECENT RELEASE. CAA designates a group's front lazily, so for weeks after release the
+  // group endpoint can 404 while the edition already has art. Reported 2026-11-16: 2hollis "Pirouette"
+  // (out 11-11) rendered no cover -- its release had front art, its release-group URL was a 404. Groups
+  // that are new are few, so for those (and only those) the group URL is HEAD-checked and the edition's
+  // own front is used when it does not resolve.
+  let coverUrl = rep.coverFront
     ? `https://coverartarchive.org/release-group/${rg.id}/front-500`
     : null;
+  if (coverUrl && isRecentDate(rg.firstReleaseDate ?? rep.date) && !(await urlResolves(coverUrl))) {
+    coverUrl = `https://coverartarchive.org/release/${rep.id}/front-500`;
+  }
 
   const releaseId = randomUUID();
   const { error: upErr } = await db.from('releases').upsert({
@@ -467,10 +723,19 @@ async function ingestEditionFromPrefetched(
   await db.from('releases').update({ is_canonical: false })
     .eq('release_group_id', rgId).eq('is_canonical', true).neq('id', releaseDbId);
 
-  // The group's display cover = its canonical edition's cover.
-  if (coverUrl) await db.from('release_groups').update({ cover_url: coverUrl }).eq('id', rgId);
+  // The group's display cover = its canonical edition's cover -- but only over an EMPTY cover or one
+  // that CAA itself supplied. A cover repointed to Deezer/iTunes (audit-caa-covers --apply,
+  // audit-cover-health, a hand fix) was repointed because the CAA image was wrong or dead, and the old
+  // unconditional write put it straight back on the artist's next full re-poll. That is how YANGHONGWON
+  // "오보에" (3 STEPS FORWARD, 2 STEPS BACK) regressed to the wrong CAA image after being fixed twice
+  // (07-09, 09-28): his MB group count went 11 -> 13, the full re-ingest ran, and this line overwrote it.
+  if (coverUrl) {
+    await db.from('release_groups').update({ cover_url: coverUrl })
+      .eq('id', rgId).or('cover_url.is.null,cover_url.like.https://coverartarchive.org/%');
+  }
 
   const tracks = rep.tracks;           // already fetched in the bulk artist-releases call
+  if (batched) return writeTracksBatched(db, releaseDbId, tracks, primaryArtistId);
   const seenRec = new Set<string>();   // a recording appears once per release (UNIQUE(release_id, recording_id))
   let n = 0;
   for (const t of tracks) {
@@ -484,6 +749,55 @@ async function ingestEditionFromPrefetched(
     n++;
   }
   return n;
+}
+
+/**
+ * Give an EXISTING release group its editions, asked for by release group rather than by artist.
+ *
+ * ingestArtist keeps a group that came back with no editions whenever the artist's edition listing
+ * was truncated (see the TRUNCATION note there), because absence from a cut-off list proves
+ * nothing. That is right, but it leaves the group as a shell with no release row and no tracks, and
+ * re-polling the artist truncates identically, so it never heals. Hackney Diamonds and The Rising
+ * sat like that. The same official-edition gate applies: a group whose editions are all unofficial
+ * is reported, not filled.
+ *
+ * HELD ELSEWHERE IS A DIFFERENT DEFECT, AND FILLING WOULD HIDE IT. The first eight repairs reported
+ * eight fills and four groups were still empty: releases upsert on mb_release_id, so when the
+ * group's edition already hangs off ANOTHER row of ours the write lands there and this one stays a
+ * shell. That happens when MusicBrainz moves a release to a different release group after we
+ * ingested it -- "Legrand Jazz" sits under a Michel Legrand row while the Miles Davis & Michel
+ * Legrand group that now owns it is empty; BoA's "Rock With You" likewise. Such a shell is the
+ * other row's duplicate, not a gap, so it is reported with the row that holds its editions.
+ */
+export type RepairOutcome = 'filled' | 'would_fill' | 'no_editions' | 'no_official' | 'truncated_no_official' | 'held_elsewhere';
+export async function repairReleaseGroupEditions(
+  db: DB,
+  g: { id: string; mbid: string; title: string; artistDisplay: string | null; type: string | null; primaryArtistId: string },
+  write: boolean,
+): Promise<{ outcome: RepairOutcome; editions: number; tracks: number; heldBy?: string }> {
+  const { releases: eds, truncated } = await browseReleaseGroupEditions(g.mbid);
+  if (eds.length === 0) return { outcome: 'no_editions', editions: 0, tracks: 0 };
+  for (let i = 0; i < eds.length; i += 80) {
+    const { data: held, error } = await db.from('releases')
+      .select('release_group_id').in('mb_release_id', eds.slice(i, i + 80).map(e => e.id)).neq('release_group_id', g.id).limit(1);
+    if (error) throw new Error(`held-elsewhere check ${g.mbid}: ${error.message}`);
+    if (held?.length) return { outcome: 'held_elsewhere', editions: eds.length, tracks: 0, heldBy: (held[0] as any).release_group_id };
+  }
+  if (!eds.some(e => e.status === 'Official')) {
+    return { outcome: truncated ? 'truncated_no_official' : 'no_official', editions: eds.length, tracks: 0 };
+  }
+  const rep = pickRepresentative(eds);
+  if (!write) return { outcome: 'would_fill', editions: eds.length, tracks: rep.tracks.length };
+  // Only title, credit and type are read downstream. The stored group type is turned back into
+  // the MusicBrainz pair that mbTypeToGroupType maps to it, so release_type comes out the same.
+  const t = (g.type ?? 'album').toLowerCase();
+  const rg = {
+    id: g.mbid, title: g.title, artistCredit: g.artistDisplay ?? '',
+    primaryType: t === 'ep' ? 'EP' : t === 'single' ? 'Single' : 'Album',
+    secondaryTypes: t === 'compilation' ? ['Compilation'] : t === 'soundtrack' ? ['Soundtrack'] : t === 'live' ? ['Live'] : [],
+  } as MbReleaseGroup;
+  const tracks = await ingestEditionFromPrefetched(db, g.id, rg, g.primaryArtistId, eds, true);
+  return { outcome: 'filled', editions: eds.length, tracks };
 }
 
 // Composition filter (decided 2026-06-26): trim to core types. Keep the artist's OWN
@@ -502,6 +816,39 @@ const SKIP_SECONDARY = new Set(['live', 'remix', 'dj-mix', 'interview', 'audiobo
  * place when a curated list already judged it canonical. Loaded once per ingest from
  * external_scores, so it costs one query rather than one per release group.
  */
+/**
+ * MusicBrainz release groups that were merged into another row and must not be ingested again.
+ *
+ * findOrCreateReleaseGroup upserts on mb_release_group_id, so deleting a duplicate group only
+ * removes it until this artist's next full re-ingest. That was tolerable while the duplicates were
+ * iTunes/MusicBrainz twins, but MusicBrainz also holds duplicates of its own -- two groups, two
+ * MBIDs, the same recordings -- and it will serve both forever. dedup-by-duration records each
+ * MBID it removes in release_group_mbid_aliases (migration 20261012000001).
+ *
+ * Loaded per ingest, not cached for the process: the pipeline runs for days and a merge applied
+ * while it is up must take effect on the next re-poll. The table is small.
+ */
+let mbidAliasesMissing = false;
+export async function loadAliasedMbids(db: DB): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (mbidAliasesMissing) return out;
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await db.from('release_group_mbid_aliases')
+      .select('mb_release_group_id').order('mb_release_group_id').range(from, from + 999);
+    if (error) {
+      if (/release_group_mbid_aliases/.test(error.message)) {
+        mbidAliasesMissing = true;
+        console.warn('  [aliases] release_group_mbid_aliases missing — merged groups can regenerate (apply migration 20261012000001)');
+      } else console.warn(`  [aliases] ${error.message}`);
+      break;
+    }
+    if (!data?.length) break;
+    for (const r of data as any[]) out.add(r.mb_release_group_id);
+    if (data.length < 1000) break;
+  }
+  return out;
+}
+
 let curatedLiveMbids: Set<string> | null = null;
 export async function loadCuratedMbids(db: DB): Promise<Set<string>> {
   if (curatedLiveMbids) return curatedLiveMbids;
@@ -566,6 +913,120 @@ export function nextCheckAt(priority: string | null | undefined, from: Date = ne
  * therefore cut to MAX_INGEST_RGS oldest-first (the canonical recordings, not the reissue tail) and
  * logged as truncated. Ordinary ingest still refuses, unchanged.
  */
+/**
+ * PERFORMANCE NAMES ('is person'). Found 2026-11-30: the rapper 최성 is known as 한국사람. MB holds two
+ * entities: 한국사람 (area Korea, no releases) --is person--> 최성 (all 25+ releases, no area). The area
+ * lane only ever reached 한국사람, which became an empty row, and nothing followed the link, so a
+ * search for 한국사람 found nothing and 최성 was never ingested. Uses the relations getArtist()
+ * already returned (no extra MB call):
+ *   - this entity has NO releases: queue each persona we don't hold, so the one holding the work gets
+ *     ingested (priority 50: behind user demand, ahead of bulk).
+ *   - this entity HAS releases: store each persona's name as an alias here (search for 한국사람 finds
+ *     최성) and link personas we hold both ways, so either page shows the work. Sibling personas
+ *     two hops away (MF DOOM / Viktor Vaughn via Daniel Dumile) stay with backfill-artist-relations-mb.
+ */
+async function handlePersonas(db: DB, artistId: string, detail: MbArtistDetail, hasReleases: boolean, isNew: boolean): Promise<void> {
+  const personas = (detail.relations ?? []).filter(r => r.type === 'is person' && r.artistId !== detail.id);
+  if (!personas.length) return;
+  for (const p of personas) {
+    const { data: held } = await db.from('artist_external_ids').select('artist_id')
+      .eq('source', 'musicbrainz').eq('external_id', p.artistId).maybeSingle();
+    const otherId = held?.artist_id as string | undefined;
+    if (!hasReleases) {
+      if (!otherId) {
+        await db.from('artist_ingestion_queue').upsert(
+          { name: p.artistName, source: 'mbid', source_id: p.artistId, status: 'pending', priority: 50 },
+          { onConflict: 'name,source', ignoreDuplicates: true });
+        console.log(`  [persona] ${detail.name} has no releases → queued ${p.artistName}`);
+      } else if (!isNew) {
+        await linkPersonaPair(db, artistId, otherId);
+      }
+      continue;
+    }
+    if (p.artistName && p.artistName !== detail.name) {
+      await db.from('artist_aliases').upsert(
+        { artist_id: artistId, alias: p.artistName, alias_norm: normalizeStr(p.artistName), script: scriptOf(p.artistName), source: 'musicbrainz-persona' },
+        { onConflict: 'artist_id,alias', ignoreDuplicates: true });
+    }
+    if (otherId && otherId !== artistId) await linkPersonaPair(db, artistId, otherId);
+  }
+}
+async function linkPersonaPair(db: DB, a: string, b: string): Promise<void> {
+  await db.from('artist_relations').upsert([
+    { artist_id: a, related_artist_id: b, relation_type: 'persona' },
+    { artist_id: b, related_artist_id: a, relation_type: 'persona' },
+  ], { onConflict: 'artist_id,related_artist_id,relation_type', ignoreDuplicates: true });
+}
+
+/**
+ * A group we HOLD that MusicBrainz no longer backs: its releases were deleted ("withdrawn") or are all
+ * Bootleg / Pseudo-Release. The gates above only stop NEW rows, so such a row stayed forever. Found
+ * 2026-11-30 on Ye: Yeezus II, KIDS SEE GHOSTS II, CARTI YE, Thank God For Drugs, DONDA: Pio Pico
+ * Sessions... ingested 06-29 with one leaked edition each; MB editors later removed the releases and
+ * left empty groups, so they sat undated at the top of his albums. Re-polls now retire them, which keeps
+ * audit-unofficial-rgs.ts's one-time cleanup true going forward.
+ *
+ * Proof, not inference: one per-group request (the artist listing can miss releases credited to
+ * someone else). Withdrawn = the group exists with ZERO releases, listing not truncated. Bootleg = no
+ * Official edition and a real Bootleg/Pseudo one. Never touches a row with user data (rating, review,
+ * list/mix item, pin, save). Backed up to scripts/data/retired-groups.jsonl before the delete.
+ */
+async function retireHeldGroup(db: DB, mbid: string, title: string, why: 'withdrawn' | 'bootleg' | 'deleted' | 'promo' | 'nolabel'): Promise<void> {
+  try {
+    let junkReason: string | null = null;
+    if (why === 'deleted') {
+      if (await releaseGroupStatus(mbid) !== 'gone') return; // merged or still there: not ours to remove
+    } else if (why === 'promo' || why === 'nolabel') {
+      // junk-rule.ts (2026-11-30): promo samplers / promo copies / promo-only and off-streaming EPs and
+      // albums; no-label, no-barcode "Official" compilations that no streaming service carries.
+      const one = await browseReleaseGroupEditions(mbid);
+      if (one.truncated) return;
+      const { data: g } = await db.from('release_groups').select('id, title, release_group_type, primary_artist_id').eq('mb_release_group_id', mbid).maybeSingle();
+      if (!g) return;
+      const v = await judgeJunk(db, { id: g.id, title: g.title, type: g.release_group_type, artistId: g.primary_artist_id }, one.releases, why);
+      if (!v.remove) return;
+      junkReason = v.reason;
+    } else {
+      const one = await browseReleaseGroupEditions(mbid);
+      if (one.truncated) return;
+      const proven = why === 'withdrawn'
+        ? one.releases.length === 0
+        : one.releases.length > 0 && !one.releases.some(e => e.status === 'Official')
+          && one.releases.some(e => e.status === 'Bootleg' || e.status === 'Pseudo-Release');
+      if (!proven) return;
+    }
+    const { data: row } = await db.from('release_groups').select('*, releases(*)').eq('mb_release_group_id', mbid).maybeSingle();
+    if (!row) return;
+    for (const t of ['ratings', 'reviews', 'list_items', 'mix_items', 'pinned_albums', 'saved_releases']) {
+      const { count, error } = await db.from(t).select('release_group_id', { count: 'exact', head: true }).eq('release_group_id', row.id);
+      if (error || (count ?? 0) > 0) return; // can't prove there's no user data, or there is: keep
+    }
+    const fs = await import('node:fs');
+    fs.appendFileSync('scripts/data/retired-groups.jsonl', JSON.stringify({ at: new Date().toISOString(), why, row }) + '\n');
+    const { error } = await db.from('release_groups').delete().eq('id', row.id);
+    if (!error) console.log(`  [retire] "${title}" — ${junkReason ?? (why === 'withdrawn' ? 'MusicBrainz no longer has any release of it' : why === 'deleted' ? 'MusicBrainz deleted the group' : 'only bootleg editions')}; removed`);
+  } catch (e) {
+    if (e instanceof MbUnavailableError) throw e;
+    console.warn(`  [retire] ${title}: ${(e as Error).message}`);
+  }
+}
+
+/** Earliest Official edition date, most precise first: a full YYYY-MM-DD beats a bare year/month of
+ *  the same period. Null when no Official edition carries a date. */
+export function officialFirstDate(eds: { status: string | null; date: string | null }[]): string | null {
+  const dates = eds.filter(e => e.status === 'Official' && e.date).map(e => e.date as string);
+  if (!dates.length) return null;
+  // Sort by padded value; among equal padded values prefer the longer (more precise) string.
+  dates.sort((x, y) => (padDate(x)! < padDate(y)! ? -1 : padDate(x)! > padDate(y)! ? 1 : y.length - x.length));
+  const earliest = dates[0];
+  // A bare "2005" pads to 2005-01-01 and would beat 2005-08-26; prefer a precise date in the same year.
+  if (earliest.length === 4) {
+    const precise = dates.find(d => d.length === 10 && d.startsWith(earliest));
+    if (precise) return precise;
+  }
+  return earliest;
+}
+
 export async function ingestArtist(db: DB, mbid: string, coreOnly = false): Promise<{ artistId: string; isNew: boolean; rgCount: number; recCount: number; skippedUnofficial: number; skippedEmpty: number }> {
   // Belt-and-suspenders for the ListenBrainz path (carries an MBID directly, bypassing the
   // resolver's candidate filter): never ingest a special-purpose placeholder.
@@ -578,6 +1039,8 @@ export async function ingestArtist(db: DB, mbid: string, coreOnly = false): Prom
   await writeMbArtistGenresBestEffort(db, artistId, detail.genreVotes, detail.name);
 
   let rgs = await browseReleaseGroups(mbid);
+  await handlePersonas(db, artistId, detail, rgs.length > 0, isNew).catch(e =>
+    console.warn(`  [persona] ${detail.name}: ${e instanceof Error ? e.message : e}`)); // never blocks the ingest
 
   // AN MB ENTITY WITH NO RELEASES MUST NOT BECOME A CATALOGUE ARTIST.
   //
@@ -649,10 +1112,29 @@ export async function ingestArtist(db: DB, mbid: string, coreOnly = false): Prom
   }
 
   const curated = await loadCuratedMbids(db);
-  let recCount = 0, kept = 0, skippedUnofficial = 0, skippedEmpty = 0;
+  const aliased = await loadAliasedMbids(db);
+  const twins = await loadUnlinkedTwins(db, artistId); // see the ADOPTING note above findOrCreateReleaseGroup
+  // MB's own duplicates (see pickMbDuplicate): MB groups already held for this artist, and those
+  // written so far in this ingest, to compare each NEW MB group against.
+  const heldMbids = await loadHeldMbids(db, artistId);
+  const seenMb: SeenMbGroup[] = [];
+  let skippedMbDup = 0;
+  let recCount = 0, kept = 0, skippedUnofficial = 0, skippedEmpty = 0, skippedAliased = 0;
   const genreInputs: SourceGenreInput[] = [];
   for (const rg of rgs) {
-    if (!shouldIngestRG(rg, mbid, curated)) continue;  // composition filter (trim to core)
+    if (!shouldIngestRG(rg, mbid, curated)) {          // composition filter (trim to core)
+      // A row we hold from before the filter (e.g. Ye's "The Prerequisite", secondary type Demo, one
+      // Bootleg edition) never reached the retire checks below. Evidence only, never policy: a held
+      // group the filter now skips (a live album, say) is kept unless MB proves it bootleg-only.
+      const held = byRg.get(rg.id) ?? [];
+      if (heldMbids.has(rg.id) && held.length && !held.some(e => e.status === 'Official')
+          && held.some(e => e.status === 'Bootleg' || e.status === 'Pseudo-Release')) {
+        await retireHeldGroup(db, rg.id, rg.title, 'bootleg');
+      }
+      continue;
+    }
+    if (aliased.has(rg.id)) { skippedAliased++; continue; }  // merged into another row; see loadAliasedMbids
+    if (MB_REJECTED_RELEASE_GROUPS[rg.id]) continue;          // MB credits it to the wrong artist; see mb-overrides.ts
     // OFFICIAL-EDITION GATE. MusicBrainz statuses each RELEASE (Official / Promotion / Bootleg /
     // Pseudo-Release / Cancelled / Withdrawn); release GROUPS carry no status, which is why this
     // cannot live in shouldIngestRG. We already hold every edition here from browseArtistReleases,
@@ -667,18 +1149,82 @@ export async function ingestArtist(db: DB, mbid: string, coreOnly = false): Prom
     //
     // Conservative on unknowns: an EMPTY edition list is kept, because that means MB returned no
     // releases for the group rather than that we know they are unofficial.
-    const eds = byRg.get(rg.id) ?? [];
+    let eds = byRg.get(rg.id) ?? [];
+    let groupComplete = !truncated; // do we know this group's FULL edition list?
+    // TRUNCATED LISTING, EMPTY GROUP: ask MusicBrainz for THIS group's editions instead of keeping it
+    // blind. Keeping every such group was the right call for Taylor Swift's TORTURED POETS DEPARTMENT
+    // (real, editions past the cap), but it also let every bootleg past the cap straight through: the
+    // 2026-11-24 web audit found ~100 on Pink Floyd, 59 on Guns N' Roses, 55 on Radiohead, all with
+    // no editions held. One request per such group; real albums now arrive with their tracks.
+    if (eds.length === 0 && truncated) {
+      try {
+        const one = await browseReleaseGroupEditions(rg.id);
+        eds = one.releases;
+        groupComplete = !one.truncated;
+        byRg.set(rg.id, eds);
+      } catch (e) {
+        if (e instanceof MbUnavailableError) throw e; // MB down: let the caller back off, don't guess
+        console.warn(`  [ingest] editions for ${rg.id}: ${(e as Error).message} — kept as before`);
+      }
+    }
     // No editions at all => nothing to ingest. Creating the group anyway leaves an EMPTY SHELL: it
     // renders on the artist page with no tracks, nothing to play and nothing to rate, and sits next
     // to the real record looking like a duplicate. Reported 2026-09-22: Ye's page showed "BULLY"
     // twice, and the second was this -- 0 editions, 0 tracks, against the real one's 13. 3,986 such
     // rows existed catalogue-wide (2,539 of them compilations).
     // Empty is only evidence of an empty shell when we actually saw the whole listing.
+    // Unofficial = no Official edition AND at least one edition with a real non-Official status
+    // (Bootleg, Promotion, Pseudo-Release...). An UNSET status is unknown, not unofficial: treating it
+    // as unofficial flagged half of Bing Crosby's 1940s compilations (see audit-unofficial-rgs.ts),
+    // and that script, which cleans up existing rows, already uses this rule.
     if (eds.length === 0) {
+      if (groupComplete && heldMbids.has(rg.id)) await retireHeldGroup(db, rg.id, rg.title, 'withdrawn');
       if (!truncated) { skippedEmpty++; continue; }
-    } else if (!eds.some(e => e.status === 'Official')) { skippedUnofficial++; continue; }
+      if (groupComplete) { skippedEmpty++; continue; } // per-group check: genuinely no releases
+    } else if (!eds.some(e => e.status === 'Official') && eds.some(e => e.status && e.status !== 'Official')) {
+      skippedUnofficial++;
+      if (heldMbids.has(rg.id) && eds.some(e => e.status === 'Bootleg' || e.status === 'Pseudo-Release')) {
+        await retireHeldGroup(db, rg.id, rg.title, 'bootleg');
+      } else if (heldMbids.has(rg.id) && groupComplete && rg.primaryType !== 'Single' && isPromoOnly(eds)) {
+        await retireHeldGroup(db, rg.id, rg.title, 'promo'); // singles kept by policy; see junk-rule.ts
+      }
+      continue;
+    }
+    // Labels ride the same browse page, so this costs nothing until a group qualifies.
+    if (heldMbids.has(rg.id) && groupComplete && rg.secondaryTypes.includes('Compilation') && isNoLabel(eds)) {
+      await retireHeldGroup(db, rg.id, rg.title, 'nolabel');
+    }
     kept++;
-    const rgId = await findOrCreateReleaseGroup(db, rg, artistId);
+    if (!heldMbids.has(rg.id)) {
+      const dup = pickMbDuplicate(rg, eds, seenMb);
+      if (dup && await rememberMbDuplicate(db, rg.id, dup.groupId)) {
+        console.log(`  [mb-dup] "${rg.title}" is MB's duplicate of "${dup.title}" (same tracks) — not ingested`);
+        skippedMbDup++; kept--; continue;
+      }
+    }
+    // RELEASE DATE FROM OFFICIAL EDITIONS. MB's group date is its EARLIEST edition of any status, so a
+    // promo pressing moves an album months early: Late Registration (2005-08-30) showed 2005-03-01 from
+    // a "2005-03" Promotion edition (web audit 2026-11-24). When the earliest date comes only from
+    // non-Official editions, use the earliest Official one; MB's date stays when an Official edition
+    // shares it or none is dated. On a re-poll a held row is corrected only while it still carries
+    // MB's date, so a hand-corrected date is never overwritten.
+    const mbDate = rg.firstReleaseDate;
+    const offDate = officialFirstDate(eds);
+    if (offDate && mbDate && padDate(offDate)! > padDate(mbDate)!) {
+      rg.firstReleaseDate = offDate;
+      if (heldMbids.has(rg.id)) {
+        await db.from('release_groups').update({ first_release_date: saneReleaseDate(padDate(offDate)) })
+          .eq('mb_release_group_id', rg.id).eq('first_release_date', saneReleaseDate(padDate(mbDate)));
+      }
+    }
+    const rgId = await findOrCreateReleaseGroup(db, rg, artistId, { eds, twins });
+    // Existing rows were typed before 'mixtape' existed; the upsert never rewrites them. Re-type on
+    // re-poll, only from the types a mixtape used to land in.
+    if (mbTypeToGroupType(rg.primaryType, rg.secondaryTypes) === 'mixtape') {
+      await db.from('release_groups').update({ release_group_type: 'mixtape' })
+        .eq('id', rgId).in('release_group_type', ['album', 'ep', 'other']);
+    }
+    seenMb.push({ groupId: rgId, title: rg.title || '', date: padDate(rg.firstReleaseDate), type: mbTypeToGroupType(rg.primaryType, rg.secondaryTypes), eds });
     // Non-English tracklist language (language evidence for the genre × language
     // axis, lib/genres/language.ts). Free — the editions are already in hand. Only
     // written when non-English and changed; guarded until migration 20260928000003
@@ -736,7 +1282,24 @@ export async function ingestArtist(db: DB, mbid: string, coreOnly = false): Prom
     })
     .eq('id', artistId);
 
+  if (skippedAliased) console.log(`  [aliases] ${detail.name}: ${skippedAliased} merged group(s) not re-ingested`);
+  if (skippedMbDup) console.log(`  [mb-dup] ${detail.name}: ${skippedMbDup} MusicBrainz duplicate group(s) recorded as aliases`);
   // skippedUnofficial is surfaced so the caller can log it: a silent filter is how the old
   // type-only filter hid the bootleg problem for months.
+  // DELETED UPSTREAM. A group MB deleted outright drops out of the listing, so the loop above never
+  // sees it again: Ye's Yeezus II, KIDS SEE GHOSTS II, CARTI YE and Thank God For Drugs were 404 in MB
+  // on 2026-11-30 while we still showed them. The listing only covers album/EP/single groups, so absence
+  // alone proves nothing: each candidate gets a direct lookup and only a 404 retires it (a merge answers
+  // with another MBID and is left alone). Capped per re-poll to bound MB cost; the rest come next time.
+  if (!coreOnly) {
+    const listed = new Set(rgs.map(r => r.id));
+    const missing = [...heldMbids].filter(m => !listed.has(m)).slice(0, 40);
+    if (missing.length) {
+      const { data: rows } = await db.from('release_groups').select('mb_release_group_id, title').in('mb_release_group_id', missing);
+      for (const r of (rows ?? []) as { mb_release_group_id: string; title: string }[]) {
+        await retireHeldGroup(db, r.mb_release_group_id, r.title, 'deleted');
+      }
+    }
+  }
   return { artistId, isNew, rgCount: kept, recCount, skippedUnofficial, skippedEmpty };
 }

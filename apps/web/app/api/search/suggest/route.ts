@@ -84,7 +84,7 @@ export async function GET(req: NextRequest) {
   const prefix = `${q.normalize('NFC').replace(/[%_,()]/g, ' ').trim()}%`;
   const songsPromise: Promise<SuggestSong[]> =
     wantSongs && q.length >= 3 ? suggestSongs(supabase, ql, prefix) : Promise.resolve([]);
-  const [artistsResult, albumsResult] = await Promise.all([
+  const [artistsResult, albumsResult, aliasResult] = await Promise.all([
     supabase
       .from('artists')
       .select('id, name, name_native, name_phonetic_ko, cover_url')
@@ -103,6 +103,15 @@ export async function GET(req: NextRequest) {
       .neq('release_group_type', 'single')
       .order('prestige_score', { ascending: false, nullsFirst: false })
       .limit(ALBUM_POOL),
+    // Aliases too, as the full search page already does (search_artists). They carry the spellings
+    // the name columns can't: accent-free forms ("rose" → ROSÉ, written by mb-ingest's foldAccents),
+    // performance names ("한국사람" → 최성), romanizations and MB locale names. Prefix ILIKE is served
+    // by idx_artist_aliases_alias_trgm.
+    supabase
+      .from('artist_aliases')
+      .select('alias, artists!inner(id, name, name_native, name_phonetic_ko, cover_url)')
+      .ilike('alias', prefix)
+      .limit(ARTIST_POOL),
   ]);
 
   // Drop artists with nothing to show. The `area` discovery lane queues every MB artist ENTITY in
@@ -113,6 +122,13 @@ export async function GET(req: NextRequest) {
   // one prolific artist can exceed PostgREST's 1000-row response cap and truncate another's rows,
   // which would read as "no releases" and hide a real artist.
   const artistPool = (artistsResult.data ?? []) as any[];
+  const aliasOf = new Map<string, string>(); // artist id → the alias that matched
+  for (const r of (aliasResult.data ?? []) as any[]) {
+    const a = Array.isArray(r.artists) ? r.artists[0] : r.artists;
+    if (!a?.id) continue;
+    if (!aliasOf.has(a.id)) aliasOf.set(a.id, r.alias);
+    if (!artistPool.some((x: any) => x.id === a.id)) artistPool.push(a);
+  }
   const withReleases = new Set<string>();
   if (artistPool.length) {
     const { data: nonEmpty } = await supabase.rpc('artists_with_releases', {
@@ -132,7 +148,7 @@ export async function GET(req: NextRequest) {
         nameNative: a.name_native ?? null,
         coverUrl: a.cover_url ?? null,
       } as SuggestArtist,
-      rank: intentRank(ql, a.name, a.name_native),
+      rank: intentRank(ql, a.name, a.name_native, aliasOf.get(a.id)),
     }))
     .sort((a, b) => b.rank - a.rank || a.item.name.length - b.item.name.length)
     .slice(0, MAX_ARTISTS)

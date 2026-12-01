@@ -38,6 +38,15 @@
  * because the loser's Korean title survives in native_title, while an English title dropped with its
  * row has nowhere to go - there is no latin_title column. Merging 별책 into "appendix" without that
  * step would destroy the only Korean spelling held, which is what Korean search matches on.
+ * Between rows in the same script the MUSICBRAINZ row wins: mb-ingest upserts on the MusicBrainz id,
+ * so dropping that row and keeping its iTunes twin means the next full re-ingest inserts it again.
+ * Measured on 112 same-title cross-source twins, the id tie-break alone kept the iTunes row in 54.
+ *
+ * A REMOVED MUSICBRAINZ ID IS REMEMBERED. Whenever a dropped row carries an MBID the survivor does
+ * not, it is written to release_group_mbid_aliases, which mb-ingest consults before creating a
+ * group. Without that a merge of two MusicBrainz groups - MB holds real duplicates of its own - or
+ * of a Korean MusicBrainz row into its Latin iTunes twin lasts only until the artist is re-polled.
+ * The survivor also inherits a cover if it has none and a dropped row does.
  *
  * REPORT-ONLY unless --apply.
  *
@@ -67,6 +76,7 @@ const DATE_WINDOW = Number(arg('--date-window') ?? 45);
    duration is evidence; a human confirming "these two are the same record" is better evidence, and a
    reported duplicate should not have to satisfy a heuristic to get fixed. The merge still runs every
    guard below - rating migration, the cascade refusal, native_title preservation, survivor choice. */
+const IDS_FILE = arg('--ids-file');
 const ONLY_IDS = (arg('--ids') ?? '').split(',').map(x => x.trim()).filter(Boolean);
 const withinDays = (a: string | null, b: string | null, days: number): boolean => {
   if (!a || !b) return false;                       // an unknown date corroborates nothing
@@ -97,20 +107,34 @@ const isNonLatin = (s: string): boolean =>
     return cp > 0x24f && !(cp >= 0x2000 && cp <= 0x206f);
   });
 
-async function query<T>(sql: string): Promise<T[]> {
+async function query<T>(sql: string, attempt = 0): Promise<T[]> {
   const token = process.env.SUPABASE_ACCESS_TOKEN;
   const ref = process.env.NEXT_PUBLIC_SUPABASE_URL?.match(/https:\/\/([a-z0-9]+)\.supabase\.co/)?.[1];
   if (!token || !ref) throw new Error('SUPABASE_ACCESS_TOKEN / NEXT_PUBLIC_SUPABASE_URL required');
-  const res = await fetch(`https://api.supabase.com/v1/projects/${ref}/database/query`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query: sql }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`https://api.supabase.com/v1/projects/${ref}/database/query`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: sql }),
+    });
+  } catch (e) {
+    // Dropped connection ("fetch failed: other side closed") ended a 2,513-set run at 525.
+    if (attempt < 6) { await new Promise(r => setTimeout(r, 5_000 * 2 ** attempt)); return query<T>(sql, attempt + 1); }
+    throw e;
+  }
+  // The Management API throttles (429 "ThrottlerException") under sustained use: a long --ids-file
+  // run died on it 2026-11-24 after ~250 sets. Back off and retry rather than abort mid-run.
+  if ((res.status === 429 || res.status >= 500) && attempt < 6) {
+    await new Promise(r => setTimeout(r, 5_000 * 2 ** attempt));
+    return query<T>(sql, attempt + 1);
+  }
   if (!res.ok) throw new Error(`query failed: ${res.status} ${await res.text()}`);
   return (await res.json()) as T[];
 }
 
 async function main() {
+  if (IDS_FILE) return mergeFile(IDS_FILE);
   if (ONLY_IDS.length >= 2) return mergeSpecific(ONLY_IDS);
   /* PAIRING HAPPENS IN SQL, clustering in code.
      The comparison is per-track with a tolerance, which a hash cannot express - E SENS's 저금통 and its
@@ -236,6 +260,7 @@ async function main() {
     }
     const ranked = [...group].sort((a, b) =>
       Number(isNonLatin(a.title ?? '')) - Number(isNonLatin(b.title ?? ''))
+      || Number(a.source !== 'musicbrainz') - Number(b.source !== 'musicbrainz')
       || Number(b.editions) - Number(a.editions)
       || Number(b.tracks) - Number(a.tracks)
       || String(a.date ?? '9999').localeCompare(String(b.date ?? '9999'))
@@ -270,7 +295,8 @@ async function main() {
 
 
 /** The write half, shared by the swept path and by an explicit --ids merge. */
-async function applyPlans(plans: { keep: Row; drop: Row[] }[]) {
+class BlockedByUserData extends Error {}
+async function applyPlans(plans: { keep: Row; drop: Row[] }[], opts?: { throwOnBlock?: boolean }) {
   let titlesKept = 0;
   let deleted = 0;
   // Progress is printed as it goes: each survivor needs its own round-trip, so ~500 sets means
@@ -339,6 +365,7 @@ async function applyPlans(plans: { keep: Row; drop: Row[] }[]) {
       console.error('\n  ABORTED — rows being removed carry user data this tool will not merge:');
       for (const b of blocking) console.error(`    ${b.table_name}: ${b.n} row(s)`);
       console.error('  Move those by hand, then re-run.');
+      if (opts?.throwOnBlock) throw new BlockedByUserData();
       process.exit(1);
     }
   }
@@ -359,6 +386,33 @@ async function applyPlans(plans: { keep: Row; drop: Row[] }[]) {
     migrated += moved.length;
   }
   if (migrated) console.log(`  migrated ${migrated} rating(s) onto survivors`);
+
+  /* BEFORE THE ROWS GO: keep what only they hold. Both statements read the rows about to be
+     deleted, so they must run first, and a failure here aborts with nothing removed - a
+     MusicBrainz row we cannot remember is a row that comes back. */
+  let covers = 0, aliases = 0;
+  for (const p of plans) {
+    const dropIds = p.drop.map(d => `'${d.id}'`).join(',');
+    const c = await query<{ id: string }>(`update release_groups k
+         set cover_url = (select d.cover_url from release_groups d
+                           where d.id in (${dropIds}) and d.cover_url is not null limit 1)
+       where k.id = '${p.keep.id}' and k.cover_url is null
+         and exists (select 1 from release_groups d where d.id in (${dropIds}) and d.cover_url is not null)
+       returning k.id`);
+    covers += c.length;
+    // Aliases already pointing at a row being removed follow it to the survivor, or the cascade
+    // would forget them.
+    await query(`update release_group_mbid_aliases set release_group_id = '${p.keep.id}'
+                  where release_group_id in (${dropIds})`);
+    const a = await query<{ mb_release_group_id: string }>(`insert into release_group_mbid_aliases (mb_release_group_id, release_group_id)
+       select d.mb_release_group_id, '${p.keep.id}'::uuid from release_groups d
+        where d.id in (${dropIds}) and d.mb_release_group_id is not null
+       on conflict (mb_release_group_id) do update set release_group_id = excluded.release_group_id
+       returning mb_release_group_id`);
+    aliases += a.length;
+  }
+  if (covers) console.log(`  carried a cover onto ${covers} survivor(s)`);
+  if (aliases) console.log(`  recorded ${aliases} removed MusicBrainz id(s) as aliases`);
 
   console.log(`  deleting ${ids.length} duplicate row(s)...`);
   for (let i = 0; i < ids.length; i += 100) {
@@ -381,6 +435,35 @@ async function applyPlans(plans: { keep: Row; drop: Row[] }[]) {
  * and the run aborts rather than let a cascade take a review, mix, list, pin or save.
  */
 async function mergeSpecific(ids: string[]) {
+  const plan = await planSpecific(ids);
+  if (!plan) process.exit(1);
+  if (!APPLY) { console.log('\n  (report only — re-run with --apply)'); return; }
+  await applyPlans([plan]);
+}
+
+/* --ids-file=<path>: many already-verified sets, one per line (comma-separated ids). Same guards as
+   --ids, but planned and applied in one process: per-set invocations spend ~13 s each on startup, so
+   1,024 sets took ~3.7 h that way. Sets are still applied ONE AT A TIME, so the user-data guard can
+   skip just the blocked set instead of ending the run. A set that fails a check is skipped, not fatal. */
+async function mergeFile(path: string) {
+  const sets = fs.readFileSync(path, 'utf8').split(/\r?\n/)
+    .map(l => l.split(',').map(x => x.trim()).filter(Boolean)).filter(s => s.length >= 2);
+  let done = 0, skipped = 0, blocked = 0;
+  for (const [i, ids] of sets.entries()) {
+    const p = await planSpecific(ids);
+    if (!p) { skipped++; continue; }
+    if (APPLY) {
+      try { await applyPlans([p], { throwOnBlock: true }); }
+      catch (e) { if (e instanceof BlockedByUserData) { blocked++; console.error(`  [ids-file] BLOCKED ${ids.join(',')}`); continue; } throw e; }
+    }
+    done++;
+    if ((i + 1) % 25 === 0 || i === sets.length - 1) {
+      console.log(`[ids-file] ${i + 1}/${sets.length} sets · ${APPLY ? 'merged' : 'planned'} ${done} · skipped ${skipped} · blocked by user data ${blocked}`);
+    }
+  }
+}
+
+async function planSpecific(ids: string[]): Promise<{ keep: Row; drop: Row[] } | null> {
   const quoted = ids.map(x => `'${x}'`).join(',');
   const rows = await query<Row>(`
     select rg.id, rg.title, rg.native_title, rg.release_group_type type, rg.first_release_date::text date,
@@ -391,12 +474,13 @@ async function mergeSpecific(ids: string[]) {
            (select count(*) from ratings t where t.release_group_id = rg.id) ratings
       from release_groups rg join artists a on a.id = rg.primary_artist_id
      where rg.id in (${quoted})`);
-  if (rows.length < 2) { console.error(`  only ${rows.length} of ${ids.length} id(s) exist — nothing to merge`); process.exit(1); }
+  if (rows.length < 2) { console.error(`  only ${rows.length} of ${ids.length} id(s) exist — nothing to merge`); return null; }
   const artists = new Set(rows.map(r => r.artist_id));
-  if (artists.size > 1) { console.error('  ABORTED — these release groups belong to different artists'); process.exit(1); }
+  if (artists.size > 1) { console.error('  ABORTED — these release groups belong to different artists'); return null; }
 
   const ranked = [...rows].sort((a, b) =>
     Number(isNonLatin(a.title ?? '')) - Number(isNonLatin(b.title ?? ''))
+    || Number(a.source !== 'musicbrainz') - Number(b.source !== 'musicbrainz')
     || Number(b.editions) - Number(a.editions)
     || Number(b.tracks) - Number(a.tracks)
     || String(a.date ?? '9999').localeCompare(String(b.date ?? '9999'))
@@ -406,8 +490,7 @@ async function mergeSpecific(ids: string[]) {
 [dedup-duration] explicit merge${APPLY ? '  *** APPLY ***' : '  (report only)'}`);
   console.log(`  KEEP "${plan.keep.title}" [${plan.keep.source}/${plan.keep.type}/tr${plan.keep.tracks}/${plan.keep.date}] ratings ${plan.keep.ratings}`);
   for (const d of plan.drop) console.log(`     drop "${d.title}" [${d.source}/${d.type}/tr${d.tracks}/${d.date}] ratings ${d.ratings}`);
-  if (!APPLY) { console.log('\n  (report only — re-run with --apply)'); return; }
-  await applyPlans([plan]);
+  return plan;
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

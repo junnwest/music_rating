@@ -10,7 +10,8 @@ const PAGE_SIZE = 20;
 const SESSION_TTL = 30 * 60;
 const ALBUM = 'id,title,artist_display,primary_artist_id,genres,first_release_date,cover_url,release_group_type,native_title,artists!release_groups_primary_artist_id_fkey(name_native,country)';
 const PROFILE = 'username,display_name,avatar_url,is_bot,is_verified,badge_color,founding_number,featured_badge,profile_visibility,deactivated_at'; // featured_badge: 20260928000002
-const RATING = `id,user_id,score,review_text,created_at,release_groups(${ALBUM}),profiles!ratings_user_id_fkey!inner(${PROFILE})`;
+// reposted_at: 20261130000001 -- set when a rating's score changes (a re-rate re-posts it).
+const RATING = `id,user_id,score,review_text,created_at,reposted_at,release_groups(${ALBUM}),profiles!ratings_user_id_fkey!inner(${PROFILE})`;
 const SHARE = `id,user_id,mix_id,caption,created_at,profiles!mix_shares_user_id_fkey!inner(${PROFILE}),mixes!inner(id,name,description,is_default,is_public,kind,mix_items(release_groups(${ALBUM})),mix_song_items(release_groups(${ALBUM})))`;
 interface Ref { kind: 'rating' | 'mix'; id: string; created_at: string }
 interface Snapshot {
@@ -71,6 +72,10 @@ async function loadEntries(db: SupabaseClient, refs: RankedRef[], tab: FeedTab, 
     ]);
     for (const row of checked(rr) as any[]) {
       if (!mayShow(row) || !row.release_groups || (tab === 'explore' && dismissed.has(row.release_groups.id))) continue;
+      // A post's time is when it was last (re)rated -- the same time the feed
+      // RPC orders it by -- so a re-rated album reads "just now", not its first
+      // rating's date. Done here so ranking, web and iOS all see the one value.
+      if (row.reposted_at) row.created_at = row.reposted_at;
       entries.push({ kind: 'rating', item: row as FeedItemRow });
       albums.set(`rating:${row.id}`, [row.release_groups]);
     }

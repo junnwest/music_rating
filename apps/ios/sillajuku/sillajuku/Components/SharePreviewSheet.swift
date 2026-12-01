@@ -68,14 +68,24 @@ struct SharePreviewSheet: View {
         self.customCard = nil
     }
 
-    /// For content that isn't a "post" at all -- takes any view, rendered
-    /// through the exact same canvas/background-picker/drag-resize/export
-    /// pipeline as the post-card flow, minus the "Blurred Cover" background
-    /// option (there's no cover image to blur here; see `availableStyles`).
-    init<Content: View>(@ViewBuilder card: () -> Content) {
+    /// For content that isn't a "post" at all (the Taste tab's section
+    /// cards). Full screen, not a sticker (Jun, 2026-11-06): the card is
+    /// laid out at a 9:16 size of its own and *is* the whole Story -- no
+    /// background picker, no drag/pinch. Instagram gets it as the Story's
+    /// background image with no sticker on top; Save/More export it as is.
+    /// `covers`: every cover the card shows, loaded before it's drawn (see
+    /// `ImageCache.load`) -- otherwise any not already in memory export as
+    /// placeholders.
+    init<Content: View>(covers: [URL] = [], @ViewBuilder fullScreen card: () -> Content) {
         self.pending = nil
         self.customCard = AnyView(card())
+        self.coverURLs = covers
     }
+
+    private var coverURLs: [URL] = []
+
+    /// A full-screen card (see `init(fullScreen:)`).
+    private var isFullScreen: Bool { customCard != nil }
 
     @Environment(\.dismiss) private var dismiss
     @State private var renderedImage: UIImage?
@@ -212,6 +222,7 @@ struct SharePreviewSheet: View {
     /// background except video (which can't be flattened here — card only).
     private var exportImage: UIImage? {
         guard let renderedImage else { return nil }
+        if isFullScreen { return renderedImage }
         switch storyBackground {
         case .colors(let top, let bottom):
             return InstagramShare.composite(
@@ -263,19 +274,27 @@ struct SharePreviewSheet: View {
             // there's simply nothing to scroll.
             ScrollView {
                 VStack(spacing: 12) {
-                    canvasView
+                    if isFullScreen {
+                        fullScreenCanvas
+                    } else {
+                        canvasView
 
-                    statusRow
+                        statusRow
 
-                    styleSelectorRow
+                        styleSelectorRow
 
-                    styleControlsRow
+                        styleControlsRow
+                    }
 
                     VStack(spacing: 10) {
                         if canShareToInstagram {
                             Button {
                                 guard let renderedImage else { return }
-                                InstagramShare.shareToInstagramStories(stickerImage: renderedImage, background: storyBackground)
+                                if isFullScreen {
+                                    InstagramShare.shareToInstagramStories(fullScreenImage: renderedImage)
+                                } else {
+                                    InstagramShare.shareToInstagramStories(stickerImage: renderedImage, background: storyBackground)
+                                }
                                 dismiss()
                             } label: {
                                 shareOptionLabel(icon: "icon-camera", title: String(localized: "Share to Instagram Story"), tint: .white, background: Color.sjBlue)
@@ -285,7 +304,11 @@ struct SharePreviewSheet: View {
                             // Reels are video-only by API design; feed posts are
                             // photo-only. So the second Instagram destination
                             // swaps with the background type instead of stacking.
-                            if isVideoSelected {
+                            // A full-screen Story card has no feed (4:5) version
+                            // -- it would be cropped top and bottom.
+                            if isFullScreen {
+                                EmptyView()
+                            } else if isVideoSelected {
                                 if InstagramShare.canShareToInstagramReels() {
                                     Button {
                                         guard let renderedImage,
@@ -355,7 +378,10 @@ struct SharePreviewSheet: View {
                 }
             }
         }
-        .task { renderSticker() }
+        .task {
+            if !coverURLs.isEmpty { await ImageCache.shared.load(coverURLs) }
+            renderSticker()
+        }
         .onChange(of: cardScheme) { _, _ in renderSticker() }
         .task {
             // The export-resolution blur is a one-time ~100ms of CoreImage
@@ -417,8 +443,13 @@ struct SharePreviewSheet: View {
             )
         } else if let customCard {
             let renderer = ImageRenderer(content: customCard.environment(\.colorScheme, cardScheme))
-            renderer.isOpaque = false
-            renderer.scale = UIScreen.main.scale
+            // Exactly 1080 px wide (1080×1920 for a 9:16 card), the Story's
+            // own resolution, whatever point size the card is laid out at.
+            renderer.scale = 1
+            if let width = renderer.uiImage?.size.width, width > 0 {
+                renderer.scale = InstagramShare.storyCanvas.width / width
+            }
+            renderer.isOpaque = true
             renderedImage = renderer.uiImage
         }
     }
@@ -439,6 +470,24 @@ struct SharePreviewSheet: View {
     /// in-flight `stickerPinchDelta`, which is applied separately only where
     /// rendering needs the up-to-the-frame value.
     private var effectiveScale: CGFloat { previewWidth * 0.78 / 320 * stickerScale }
+
+    /// The full-screen card's preview: the exported image itself, filling a
+    /// 9:16 frame. Nothing to drag or pick.
+    private var fullScreenCanvas: some View {
+        Group {
+            if let renderedImage {
+                Image(uiImage: renderedImage)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Color.sjSurface.overlay { ProgressView() }
+            }
+        }
+        .frame(width: previewWidth, height: previewHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.sjBorder, lineWidth: 1))
+        .padding(.bottom, 8)
+    }
 
     /// The preview canvas: background content + the draggable/pinchable
     /// sticker, and nothing else — no floating controls, no page dots. Every

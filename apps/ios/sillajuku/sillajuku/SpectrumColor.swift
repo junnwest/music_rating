@@ -80,6 +80,16 @@ enum Spectrum {
         return (encode(rgb.0), encode(rgb.1), encode(rgb.2))
     }
 
+    /// The ramp's hue (OKLCh degrees) at `score` -- TasteGrainBackground builds
+    /// its palette around the user's top worlds' hues.
+    static func hue(score: Double) -> Double { spectrumStop(score).hue }
+
+    /// An arbitrary OKLCh color, gamut-mapped the same way as the ramp.
+    static func oklch(lightness: Double, chroma: Double, hue: Double) -> Color {
+        let (r, g, b) = oklchToRGB(lightness, chroma, hue)
+        return Color(red: r, green: g, blue: b)
+    }
+
     /// Any point on the ramp at an arbitrary lightness -- used for gradients/charts.
     static func color(score: Double, lightness: Double, chromaScale: Double = 1) -> Color {
         let (hue, chroma) = spectrumStop(score)

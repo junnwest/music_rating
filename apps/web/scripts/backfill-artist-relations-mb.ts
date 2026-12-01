@@ -118,6 +118,13 @@ async function main() {
 
     // is person -> the human; their OTHER personas are siblings of t. Second hop.
     for (const person of detail.relations.filter(r => r.type === 'is person')) {
+      // The person entity ITSELF can hold the work: 한국사람 --is person--> 최성, and 최성 has every
+      // release (2026-11-30). Linking only the person's other personas missed it.
+      const direct = await ourArtist(person.artistId);
+      if (direct && direct.id !== t.id) {
+        pairs.push({ artist_id: t.id, related_artist_id: direct.id, relation_type: 'persona' });
+        pairs.push({ artist_id: direct.id, related_artist_id: t.id, relation_type: 'persona' });
+      } else if (!direct) missing.push(`${person.artistName} [person]`);
       const personDetail = await getArtist(person.artistId);
       if (!personDetail) continue;
       for (const sib of personDetail.relations.filter(r => r.type === 'is person')) {
