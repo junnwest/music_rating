@@ -24,6 +24,7 @@ import {
   detectLanguage, type SpotifyAlbumInput, type DB,
 } from './spotify-ingest-core';
 import { searchAlbum, fetchDiscography, fetchAlbumTracks, spotifyBlocked, SpotifyBlockedError } from './spotify-client';
+import { appleIdentityEvidence, identityProven } from './itunes-identity';
 
 export interface RecencyArtist { id: string; name: string; name_native: string | null }
 export interface RecencyResult { resolved: boolean; ingested: number; gaps: { title: string; date: string }[] }
@@ -39,7 +40,7 @@ export async function scanArtistRecencySpotify(
   const ctx = createSpotifyIngestContext(db, { dryRun: !opts.ingest, withTracks: true });
 
   const { data: ours } = await db.from('release_groups')
-    .select('title, native_title, first_release_date').eq('primary_artist_id', a.id);
+    .select('title, native_title, first_release_date, source, releases(total_tracks)').eq('primary_artist_id', a.id);
   const ourKeys = new Set<string>();
   const ourDates = new Set<string>();
   for (const r of ours ?? []) {
@@ -58,6 +59,21 @@ export async function scanArtistRecencySpotify(
   if (!seed || !artistId) return { resolved: false, ingested: 0, gaps: [] };
 
   const albums = (await fetchDiscography(artistId)).filter(al => al.artists.some(x => x.id === artistId));
+
+  // IDENTITY GATE (2026-12-01). The seed search returns whichever album matches "<our first title> by
+  // <name>", and for a common name that can be another act: a Spanish-language "Jul" put 9 singles on
+  // the French rapper Jul's page. Same rule as the Apple lanes (itunes-identity.ts): the Spotify
+  // discography must share a non-self-titled title, or a record (date ±3 d + track count), with groups
+  // we hold from OTHER sources. Spotify-sourced groups don't count, or a wrong ingest would prove itself.
+  const base = (ours ?? []).filter((o: any) => o.source !== 'spotify');
+  const ev = appleIdentityEvidence([a.name, a.name_native], base.map((o: any) => ({
+    titles: [o.title, o.native_title].filter(Boolean) as string[], date: o.first_release_date,
+    tracks: Math.max(0, ...((o.releases ?? []) as { total_tracks: number | null }[]).map(x => x.total_tracks ?? 0)),
+  })), albums.map(al => ({ title: al.name, date: al.release_date_precision === 'day' ? al.release_date : null, tracks: al.total_tracks ?? 0 })));
+  if (!identityProven(ev)) {
+    console.log(`  [recency-spotify] ${a.name}: Spotify ${artistId} not proven to be this artist${ev.selfTitledOnly ? ' (self-titled match only)' : ''} — skipped`);
+    return { resolved: false, ingested: 0, gaps: [] };
+  }
 
   // DEDUP GATE: missing only if no title-key twin (title or native_title) AND no
   // exact-date twin.

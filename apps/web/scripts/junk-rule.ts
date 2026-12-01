@@ -19,8 +19,8 @@
  * in: the ingest's official-edition gate already skips promo-only groups.
  */
 import { releaseGroupKey, type DB } from './itunes-ingest-core';
-import { searchAlbum, albumKey } from './itunes-client';
-import { searchAlbums as dzSearchAlbums } from './deezer-client';
+import { searchAlbum, albumKey, fetchDiscography } from './itunes-client';
+import { searchAlbums as dzSearchAlbums, searchAlbumsByTitle as dzSearchByTitle } from './deezer-client';
 import type { MbArtistRelease } from './mb-client';
 
 export type JunkKind = 'promo' | 'nolabel';
@@ -43,18 +43,54 @@ export function isNoLabel(eds: MbArtistRelease[]): boolean {
 }
 
 const norm = (s: string | null | undefined) => (s ?? '').toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '');
-const sameArtist = (a: string, names: string[]) => { const x = norm(a); return !!x && names.some(n => { const y = norm(n); return !!y && (x === y || x.includes(y) || y.includes(x)); }); };
+const sameArtist = (a: string, names: string[]) => { const x = norm(a); return !!x && names.some(n => { const y = norm(n); return !!y && (x === y || (Math.min(x.length, y.length) >= 3 && (x.includes(y) || y.includes(x)))); }); }; // short names: exact only
 
-/** Does Apple or Deezer carry this title under this artist? Exact title key, artist name match. */
-export async function onStreaming(title: string, names: string[], nativeLang: string | null): Promise<boolean> {
-  const key = albumKey(title);
-  for (const n of names) {
-    const hit = await searchAlbum(title, n, nativeLang, 2).catch(() => null); // store-agnostic + native store
-    if (hit && albumKey(hit.collectionName) === key && sameArtist(hit.artistName, names)) return true;
+/** Title key for "same record": edition suffixes stripped (albumKey), then punctuation dropped, so
+ *  "Summer Break!" (Deezer) = "Summer Break" (MB). */
+const titleKey = (t: string) => norm(albumKey(t));
+
+export interface StreamingArtist { names: string[]; nativeLang: string | null; itunesArtistId: number | null }
+
+/** Every name we hold for the artist: name, native name, aliases. Apple and Deezer often file a
+ *  Korean act under its romanized name (박정현 → "Lena Park"), which only the aliases carry. */
+export async function streamingArtist(db: DB, artistId: string): Promise<StreamingArtist> {
+  const { data: a } = await db.from('artists').select('name, name_native, native_language, itunes_artist_id').eq('id', artistId).maybeSingle();
+  const { data: al } = await db.from('artist_aliases').select('alias').eq('artist_id', artistId).limit(40);
+  const seen = new Set<string>(); const names: string[] = [];
+  for (const n of [a?.name, a?.name_native, ...((al ?? []).map((x: any) => x.alias))]) {
+    const k = norm(n); if (!n || !k || seen.has(k)) continue; seen.add(k); names.push(n);
   }
+  return { names: names.slice(0, 6), nativeLang: a?.native_language ?? null, itunesArtistId: a?.itunes_artist_id ?? null };
+}
+
+/**
+ * Does Apple or Deezer carry this title under this artist? Tried in order, stopping at the first hit:
+ * the artist's stored Apple discography; Apple search per name; Deezer fielded search per name; Deezer
+ * plain title search (the fielded form returns nothing for many real titles, see deezer-client).
+ * A miss here deletes, so every path is tried before saying no. Found 2026-11-30: the first version
+ * searched only name + native name with the fielded Deezer query and missed 박정현 "Gift" (Deezer:
+ * Lena Park) and 박정민 "Summer Break!".
+ */
+export async function onStreaming(title: string, artist: StreamingArtist, opts: { appleNames?: string[] } = {}): Promise<boolean> {
+  const key = titleKey(title), names = artist.names;
+  if (!key || !names.length) return false;
+  // Deezer first: generous rate limit, so every held name is tried, plus the plain title search.
   for (const n of names) {
     const hits = await dzSearchAlbums(n, title, 10).catch(() => []);
-    if (hits.some(h => albumKey(h.title) === key && sameArtist(h.artist, names))) return true;
+    if (hits.some(h => titleKey(h.title) === key && sameArtist(h.artist, names))) return true;
+  }
+  const plain = await dzSearchByTitle(title, 100).catch(() => []);
+  if (plain.some(h => titleKey(h.title) === key && sameArtist(h.artistName, names))) return true;
+  if (artist.itunesArtistId) {
+    const disc = await fetchDiscography(artist.itunesArtistId).catch(() => []);
+    if (disc.some(d => titleKey(d.collectionName) === key)) return true;
+  }
+  // Apple search is rate-limited hard (~20/min), so at most two names: the main one, and for a
+  // non-Latin main name the first romanized alias (박정현 → Lena Park).
+  const appleNames = opts.appleNames ?? [names[0], /\p{Script=Latin}/u.test(names[0]) ? null : names.find(n => /^[\p{Script=Latin}\d\s\p{P}]+$/u.test(n))].filter((n): n is string => !!n);
+  for (const n of appleNames) {
+    const hit = await searchAlbum(title, n, artist.nativeLang, 2).catch(() => null); // store-agnostic + native store
+    if (hit && titleKey(hit.collectionName) === key && sameArtist(hit.artistName, names)) return true;
   }
   return false;
 }
@@ -72,15 +108,14 @@ export async function judgeJunk(db: DB, group: { id: string; title: string; type
     if (group.type !== 'compilation') return { remove: false, reason: 'not a compilation' };
     if (!isNoLabel(eds)) return { remove: false, reason: 'has a label or barcode' };
   }
-  const { data: artist } = await db.from('artists').select('name, name_native, native_language').eq('id', group.artistId).maybeSingle();
-  const names = [artist?.name, artist?.name_native].filter((n): n is string => !!n);
+  const artist = await streamingArtist(db, group.artistId);
   if (kind === 'promo') {
     const { data: sibs } = await db.from('release_groups').select('id, title').eq('primary_artist_id', group.artistId).neq('id', group.id);
     const k = releaseGroupKey(group.title);
     if ((sibs ?? []).some(s => releaseGroupKey(s.title) === k)) return { remove: true, reason: 'promo copy of a held release' };
   }
-  if (!names.length) return { remove: false, reason: 'artist unknown' };
-  if (await onStreaming(group.title, names, artist?.native_language ?? null)) return { remove: false, reason: 'on streaming' };
+  if (!artist.names.length) return { remove: false, reason: 'artist unknown' };
+  if (await onStreaming(group.title, artist)) return { remove: false, reason: 'on streaming' };
   return { remove: true, reason: kind === 'promo' ? 'promo-only, not on Apple or Deezer' : 'no label, no barcode, not on Apple or Deezer' };
 }
 

@@ -129,6 +129,11 @@ export async function searchAlbum(title: string, artist: string): Promise<Spotif
   );
 }
 
+/** One album by Spotify id (null when not found, throttled, or the circuit is open). */
+export async function fetchAlbum(albumId: string): Promise<SpotifyAlbum | null> {
+  return (await spotifyGet(`/albums/${albumId}?market=${MARKET}`, 'identity-audit')) ?? null;
+}
+
 // Empirically, this app's credentials get HTTP 400 "Invalid limit" from this specific
 // endpoint for any limit > 10 (Spotify's own docs claim up to 50 is fine — this may be
 // a per-app/tier restriction, not documented behavior). Confirmed 10 works; pagination
