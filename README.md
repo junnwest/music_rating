@@ -53,6 +53,24 @@ Features shipped as of 2026-06-08: Daily Question, preferred streaming platform,
 
 ### ► START HERE — next session checklist
 
+> **2026-12-01 (overnight, autonomous) — Taste model: audio and text branches run against pre-registered gates. AST audio passes; CLAP misses narrowly; clean text, descriptors and music CLAP fail; C is built but needs an API key.** Ranked table: [`docs/TASTE_MODEL_PLAN.md`](docs/TASTE_MODEL_PLAN.md) §9 (pre-registration §8). Details in SESSIONS.
+> - **Best signal:** AST (AudioSet) on Deezer previews adds +0.068 LRAP [+0.035, +0.103] over the probe trained on the artist prior, on albums that break from their artist (1,662 albums with audio, 55% Deezer coverage). It helps only where the prior is wrong. The raw prior still wins on all albums.
+> - **A6:** audio distance agrees with zero's arranged map (ρ 0.41, p 0.001), but tags agree more (0.67), and audio adds little beyond tags for zero.
+> - **A4 (AST inside `nearby`) fails:** cross-artist R@20 0.061 vs 0.096 without it. Audio helps genre placement, not recommendation-as-centroid. Suggested next step: AST-backed tag proposals behind a confidence gate, only for albums whose tags disagree with their artist (plan §9 bottom line).
+> - **C:** `lab/rerank/pairwise.py` dry-runs. To run it, set `ANTHROPIC_API_KEY` (or `ant auth login`), then `python -I lab/rerank/pairwise.py --run`. About $2 for the 3 allowlisted users. Sending other users' histories needs Jun's OK.
+> - **New code:** `lab/audio/` (fetch_clips, embed_audio, map_agreement, a4_rerank), `lab/encoder/embed_texts.py`, `lab/rerank/`, and in `apps/web/scripts/`: `export-encoder-texts.ts`, `export-taste-map-albums.ts`, plus `eval-ranker.ts --dump` (all read-only). Clips were deleted after embedding.
+
+> **2026-11-30 (later) — Taste model B: cover-art prototype run; covers add almost nothing beyond the artist prior, so the cover branch stops.** [`docs/TASTE_MODEL_PLAN.md`](docs/TASTE_MODEL_PLAN.md) §7, `lab/README.md`. Details in SESSIONS.
+> - **New offline lab:** `lab/encoder/` (`embed_covers.py`, `probe.py`, `fetch_covers.sh` for the Hoffman2 DTN) + `apps/web/scripts/export-encoder-sample.ts` (read-only). `lab/data/` is gitignored (~900 MB of covers + vectors).
+> - **Result** (20k albums, split by artist): prior+cover − prior LRAP on the albums that break from their artist is +0.018 [+0.001, +0.036]; overall it adds nothing. jina looks big (+0.29) but its text includes the album's own tags, so that number is leaky.
+> - **Next, Jun picks:** a leak-free text test (re-embed `title by artist` without genres and rerun the probe), audio (needs licensing), or design C.
+> - **Local GPU:** the installed torch (cu126) can't run on the RTX 5060 (sm_120), so the lab scripts fall back to CPU. A cu128+ wheel would enable it.
+
+> **2026-11-30 — Taste model: plan approved (A → B → C); A evaluated, fails its gate, hand weights stay.** Plan + results: [`docs/TASTE_MODEL_PLAN.md`](docs/TASTE_MODEL_PLAN.md) §6. Details in SESSIONS.
+> - **Eval harness:** `apps/web/scripts/eval-ranker.ts` (read-only, service key, ~26 min; output `scripts/data/ranker-eval-<date>.json`). 13 users, 397 held-out albums, ~990 candidates each; chance R@20 ≈ 0.02.
+> - **Result:** a learned head wins overall (R@20 0.25 vs 0.03–0.08) only by learning "same artist". On cross-artist albums it scores 0, and without the same-artist features it ties the live `nearby` weights (0.069 vs 0.083). No production code changed.
+> - **Next:** design B's prototype (20k albums, cover embeddings + jina + artist prior vs artist prior alone). Still open from plan §4: where the GPU run happens, and whether to add a "not for me" button.
+
 > **2026-11-05 (Windows, afternoon) — Taste map 2D: one name per genre (realms + provinces), names fitted to their territory, plus schematic style prototypes. Pushed; live for the three allowlisted accounts only (the whole taste map is still behind `TASTE_MAP_OPEN = false`). Jun to compare.** Details in SESSIONS.
 > - **To try:** junnwest's 2D map (Schematic and To scale). It should show **one** KOREAN HIP-HOP, with four small province names inside (창모, Kid Milli, Beenzino, YUMDDA) and faint dashed borders between them. Long names should break onto two lines or tighten their letter spacing instead of spilling out of small territories.
 > - **Checked visually** on junnwest's and zero's fixtures (Playwright). Offline check: `scripts/dump-taste-map-layout.ts --user=junnwest --out=<file>`, then `/taste/map?fixture=<url>` in dev.

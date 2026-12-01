@@ -1,0 +1,1304 @@
+{
+ "builtAt": "2026-11-30T21:34:19.388Z",
+ "seed": 7,
+ "nRandom": 300,
+ "l2": 0.01,
+ "k": 20,
+ "folds": 5,
+ "users": [
+  {
+   "username": "0_0",
+   "ratings": 69
+  },
+  {
+   "username": "zero",
+   "ratings": 65
+  },
+  {
+   "username": "junnwest",
+   "ratings": 58
+  },
+  {
+   "username": "one",
+   "ratings": 51
+  },
+  {
+   "username": "nul",
+   "ratings": 40
+  },
+  {
+   "username": "car",
+   "ratings": 32
+  },
+  {
+   "username": "myo",
+   "ratings": 28
+  },
+  {
+   "username": "nihal",
+   "ratings": 26
+  },
+  {
+   "username": "youngchan",
+   "ratings": 24
+  },
+  {
+   "username": "jinuahn",
+   "ratings": 23
+  },
+  {
+   "username": "nicky",
+   "ratings": 18
+  },
+  {
+   "username": "after_vinyl",
+   "ratings": 11
+  },
+  {
+   "username": "naked_mag",
+   "ratings": 7
+  }
+ ],
+ "groups": 397,
+ "crossArtistGroups": 145,
+ "results": {
+  "all users · all": {
+   "popularity": {
+    "n": 397,
+    "recall20": 0.04030226700251889,
+    "ndcg20": 0.018531977545970062,
+    "mrr": 0.017358864940204766,
+    "medianRank": 544
+   },
+   "nearby": {
+    "n": 397,
+    "recall20": 0.030226700251889168,
+    "ndcg20": 0.012896385712720029,
+    "mrr": 0.010863224335707624,
+    "medianRank": 491
+   },
+   "worlds": {
+    "n": 397,
+    "recall20": 0.08060453400503778,
+    "ndcg20": 0.028131711751409286,
+    "mrr": 0.02098045266577139,
+    "medianRank": 281
+   },
+   "learned": {
+    "n": 397,
+    "recall20": 0.25440806045340053,
+    "ndcg20": 0.12879490318934145,
+    "mrr": 0.10010377585887491,
+    "medianRank": 126
+   },
+   "learned-nosame": {
+    "n": 397,
+    "recall20": 0.0982367758186398,
+    "ndcg20": 0.03870209277988708,
+    "mrr": 0.029108808063623308,
+    "medianRank": 239.5
+   }
+  },
+  "all users · cross-artist": {
+   "popularity": {
+    "n": 145,
+    "recall20": 0.04827586206896552,
+    "ndcg20": 0.016460227771565722,
+    "mrr": 0.012702524767044542,
+    "medianRank": 544
+   },
+   "nearby": {
+    "n": 145,
+    "recall20": 0.08275862068965517,
+    "ndcg20": 0.03530941467551622,
+    "mrr": 0.026174661434536596,
+    "medianRank": 383
+   },
+   "worlds": {
+    "n": 145,
+    "recall20": 0.07586206896551724,
+    "ndcg20": 0.03767132399561136,
+    "mrr": 0.031349284634923744,
+    "medianRank": 395
+   },
+   "learned": {
+    "n": 145,
+    "recall20": 0,
+    "ndcg20": 0,
+    "mrr": 0.0028768655506151465,
+    "medianRank": 517
+   },
+   "learned-nosame": {
+    "n": 145,
+    "recall20": 0.06896551724137931,
+    "ndcg20": 0.018614775211355506,
+    "mrr": 0.010072180340882707,
+    "medianRank": 360
+   }
+  },
+  "zero · all": {
+   "popularity": {
+    "n": 64,
+    "recall20": 0.015625,
+    "ndcg20": 0.015625,
+    "mrr": 0.01785477462045677,
+    "medianRank": 740
+   },
+   "nearby": {
+    "n": 64,
+    "recall20": 0,
+    "ndcg20": 0,
+    "mrr": 0.0018543465708997927,
+    "medianRank": 697
+   },
+   "worlds": {
+    "n": 64,
+    "recall20": 0.015625,
+    "ndcg20": 0.003951498300414746,
+    "mrr": 0.0053446010125416735,
+    "medianRank": 325
+   },
+   "learned": {
+    "n": 64,
+    "recall20": 0.125,
+    "ndcg20": 0.038618260594140134,
+    "mrr": 0.02249750288331806,
+    "medianRank": 169
+   },
+   "learned-nosame": {
+    "n": 64,
+    "recall20": 0.03125,
+    "ndcg20": 0.011490764271353723,
+    "mrr": 0.009835691784746487,
+    "medianRank": 375
+   }
+  },
+  "zero · cross-artist": {
+   "popularity": {
+    "n": 9,
+    "recall20": 0,
+    "ndcg20": 0,
+    "mrr": 0.0031446785706028702,
+    "medianRank": 740
+   },
+   "nearby": {
+    "n": 9,
+    "recall20": 0,
+    "ndcg20": 0,
+    "mrr": 0.004381105251107189,
+    "medianRank": 532.5
+   },
+   "worlds": {
+    "n": 9,
+    "recall20": 0,
+    "ndcg20": 0,
+    "mrr": 0.0034129624622013842,
+    "medianRank": 322
+   },
+   "learned": {
+    "n": 9,
+    "recall20": 0,
+    "ndcg20": 0,
+    "mrr": 0.0017792543785089766,
+    "medianRank": 685
+   },
+   "learned-nosame": {
+    "n": 9,
+    "recall20": 0,
+    "ndcg20": 0,
+    "mrr": 0.003211968872196621,
+    "medianRank": 476
+   }
+  },
+  "junnwest · all": {
+   "popularity": {
+    "n": 51,
+    "recall20": 0.0196078431372549,
+    "ndcg20": 0.0196078431372549,
+    "mrr": 0.026967225016286817,
+    "medianRank": 544
+   },
+   "nearby": {
+    "n": 51,
+    "recall20": 0.0196078431372549,
+    "ndcg20": 0.01237117163865603,
+    "mrr": 0.013075855701615567,
+    "medianRank": 447
+   },
+   "worlds": {
+    "n": 51,
+    "recall20": 0.09803921568627451,
+    "ndcg20": 0.029416156716154152,
+    "mrr": 0.018485248943440336,
+    "medianRank": 339
+   },
+   "learned": {
+    "n": 51,
+    "recall20": 0.1568627450980392,
+    "ndcg20": 0.11748392431575842,
+    "mrr": 0.1126372242932891,
+    "medianRank": 219
+   },
+   "learned-nosame": {
+    "n": 51,
+    "recall20": 0.058823529411764705,
+    "ndcg20": 0.014600232335596099,
+    "mrr": 0.010608111620586941,
+    "medianRank": 238
+   }
+  },
+  "junnwest · cross-artist": {
+   "popularity": {
+    "n": 21,
+    "recall20": 0,
+    "ndcg20": 0,
+    "mrr": 0.0037806130357281257,
+    "medianRank": 544
+   },
+   "nearby": {
+    "n": 21,
+    "recall20": 0.047619047619047616,
+    "ndcg20": 0.030044273979593215,
+    "mrr": 0.028397302748161206,
+    "medianRank": 357
+   },
+   "worlds": {
+    "n": 21,
+    "recall20": 0.047619047619047616,
+    "ndcg20": 0.01153203774690125,
+    "mrr": 0.010047363997332684,
+    "medianRank": 426
+   },
+   "learned": {
+    "n": 21,
+    "recall20": 0,
+    "ndcg20": 0,
+    "mrr": 0.0021245176275885534,
+    "medianRank": 486
+   },
+   "learned-nosame": {
+    "n": 21,
+    "recall20": 0.09523809523809523,
+    "ndcg20": 0.023114710160316108,
+    "mrr": 0.010100032995459902,
+    "medianRank": 325
+   }
+  },
+  "one · all": {
+   "popularity": {
+    "n": 48,
+    "recall20": 0.020833333333333332,
+    "ndcg20": 0.010416666666666666,
+    "mrr": 0.01045224641313009,
+    "medianRank": 702
+   },
+   "nearby": {
+    "n": 48,
+    "recall20": 0.041666666666666664,
+    "ndcg20": 0.012892848378025326,
+    "mrr": 0.007735250111975705,
+    "medianRank": 528
+   },
+   "worlds": {
+    "n": 48,
+    "recall20": 0.020833333333333332,
+    "ndcg20": 0.015759808278458957,
+    "mrr": 0.01925523634212475,
+    "medianRank": 478
+   },
+   "learned": {
+    "n": 48,
+    "recall20": 0.25,
+    "ndcg20": 0.08182750977310127,
+    "mrr": 0.03789297608212519,
+    "medianRank": 561
+   },
+   "learned-nosame": {
+    "n": 48,
+    "recall20": 0,
+    "ndcg20": 0,
+    "mrr": 0.003099802436086894,
+    "medianRank": 417
+   }
+  },
+  "one · cross-artist": {
+   "popularity": {
+    "n": 31,
+    "recall20": 0.03225806451612903,
+    "ndcg20": 0.016129032258064516,
+    "mrr": 0.013260100579764207,
+    "medianRank": 702
+   },
+   "nearby": {
+    "n": 31,
+    "recall20": 0.06451612903225806,
+    "ndcg20": 0.019963120069200507,
+    "mrr": 0.011106672775528474,
+    "medianRank": 491
+   },
+   "worlds": {
+    "n": 31,
+    "recall20": 0.03225806451612903,
+    "ndcg20": 0.024402283786000966,
+    "mrr": 0.026725026565697876,
+    "medianRank": 505
+   },
+   "learned": {
+    "n": 31,
+    "recall20": 0,
+    "ndcg20": 0,
+    "mrr": 0.0016662274863497109,
+    "medianRank": 649
+   },
+   "learned-nosame": {
+    "n": 31,
+    "recall20": 0,
+    "ndcg20": 0,
+    "mrr": 0.002681817414445333,
+    "medianRank": 486
+   }
+  }
+ },
+ "gate": {
+  "learned − nearby (NDCG@20, cross-artist, 90% CI)": [
+   -0.054941590049262544,
+   -0.0176913886379476
+  ],
+  "learned-nosame − nearby (NDCG@20, cross-artist, 90% CI)": [
+   -0.037277502057148165,
+   0.0013747085980637724
+  ],
+  "learned − worlds (NDCG@20, cross-artist, 90% CI)": [
+   -0.05812028488006789,
+   -0.018801843133413924
+  ],
+  "learned-nosame − worlds (NDCG@20, cross-artist, 90% CI)": [
+   -0.04004058676286262,
+   -0.0001983193593937359
+  ]
+ },
+ "allWeights": {
+  "tag": 1.002,
+  "untagged": 1.106,
+  "graph": -0.654,
+  "prestige": 1.187,
+  "langShare": -0.061,
+  "era": 0.829,
+  "onMap": 0.512,
+  "sameArtistN": 1.398,
+  "worlds": 0.712
+ },
+ "foldWeights": [
+  {
+   "fold": "0_0|2",
+   "full": {
+    "tag": 0.228,
+    "untagged": 0.056,
+    "graph": -0.157,
+    "prestige": 0.451,
+    "langShare": -0.015,
+    "era": 0.297,
+    "onMap": 0.241,
+    "sameArtistN": 0.578,
+    "worlds": 0.291
+   }
+  },
+  {
+   "fold": "0_0|3",
+   "full": {
+    "tag": 0.263,
+    "untagged": 0.053,
+    "graph": -0.16,
+    "prestige": 0.44,
+    "langShare": -0.037,
+    "era": 0.296,
+    "onMap": 0.231,
+    "sameArtistN": 0.572,
+    "worlds": 0.266
+   }
+  },
+  {
+   "fold": "0_0|0",
+   "full": {
+    "tag": 0.23,
+    "untagged": 0.055,
+    "graph": -0.17,
+    "prestige": 0.427,
+    "langShare": -0.013,
+    "era": 0.303,
+    "onMap": 0.2,
+    "sameArtistN": 0.601,
+    "worlds": 0.287
+   }
+  },
+  {
+   "fold": "0_0|4",
+   "full": {
+    "tag": 0.247,
+    "untagged": 0.053,
+    "graph": -0.159,
+    "prestige": 0.448,
+    "langShare": -0.024,
+    "era": 0.299,
+    "onMap": 0.272,
+    "sameArtistN": 0.546,
+    "worlds": 0.254
+   }
+  },
+  {
+   "fold": "0_0|1",
+   "full": {
+    "tag": 0.266,
+    "untagged": 0.054,
+    "graph": -0.181,
+    "prestige": 0.445,
+    "langShare": -0.033,
+    "era": 0.283,
+    "onMap": 0.234,
+    "sameArtistN": 0.567,
+    "worlds": 0.283
+   }
+  },
+  {
+   "fold": "zero|2",
+   "full": {
+    "tag": 0.26,
+    "untagged": 0.054,
+    "graph": -0.184,
+    "prestige": 0.442,
+    "langShare": -0.024,
+    "era": 0.311,
+    "onMap": 0.178,
+    "sameArtistN": 0.607,
+    "worlds": 0.269
+   }
+  },
+  {
+   "fold": "zero|4",
+   "full": {
+    "tag": 0.247,
+    "untagged": 0.055,
+    "graph": -0.156,
+    "prestige": 0.455,
+    "langShare": -0.025,
+    "era": 0.3,
+    "onMap": 0.184,
+    "sameArtistN": 0.6,
+    "worlds": 0.27
+   }
+  },
+  {
+   "fold": "zero|0",
+   "full": {
+    "tag": 0.221,
+    "untagged": 0.056,
+    "graph": -0.166,
+    "prestige": 0.433,
+    "langShare": 0.013,
+    "era": 0.298,
+    "onMap": 0.184,
+    "sameArtistN": 0.606,
+    "worlds": 0.286
+   }
+  },
+  {
+   "fold": "zero|1",
+   "full": {
+    "tag": 0.242,
+    "untagged": 0.057,
+    "graph": -0.153,
+    "prestige": 0.456,
+    "langShare": -0.017,
+    "era": 0.299,
+    "onMap": 0.179,
+    "sameArtistN": 0.611,
+    "worlds": 0.286
+   }
+  },
+  {
+   "fold": "zero|3",
+   "full": {
+    "tag": 0.253,
+    "untagged": 0.054,
+    "graph": -0.173,
+    "prestige": 0.451,
+    "langShare": -0.033,
+    "era": 0.302,
+    "onMap": 0.19,
+    "sameArtistN": 0.6,
+    "worlds": 0.275
+   }
+  },
+  {
+   "fold": "junnwest|1",
+   "full": {
+    "tag": 0.219,
+    "untagged": 0.056,
+    "graph": -0.161,
+    "prestige": 0.44,
+    "langShare": -0.017,
+    "era": 0.291,
+    "onMap": 0.194,
+    "sameArtistN": 0.605,
+    "worlds": 0.287
+   }
+  },
+  {
+   "fold": "junnwest|3",
+   "full": {
+    "tag": 0.241,
+    "untagged": 0.058,
+    "graph": -0.165,
+    "prestige": 0.46,
+    "langShare": -0.016,
+    "era": 0.294,
+    "onMap": 0.234,
+    "sameArtistN": 0.59,
+    "worlds": 0.302
+   }
+  },
+  {
+   "fold": "junnwest|2",
+   "full": {
+    "tag": 0.239,
+    "untagged": 0.057,
+    "graph": -0.155,
+    "prestige": 0.467,
+    "langShare": -0.04,
+    "era": 0.306,
+    "onMap": 0.231,
+    "sameArtistN": 0.587,
+    "worlds": 0.287
+   }
+  },
+  {
+   "fold": "junnwest|0",
+   "full": {
+    "tag": 0.217,
+    "untagged": 0.057,
+    "graph": -0.157,
+    "prestige": 0.428,
+    "langShare": 0.002,
+    "era": 0.308,
+    "onMap": 0.195,
+    "sameArtistN": 0.606,
+    "worlds": 0.292
+   }
+  },
+  {
+   "fold": "junnwest|4",
+   "full": {
+    "tag": 0.237,
+    "untagged": 0.058,
+    "graph": -0.171,
+    "prestige": 0.458,
+    "langShare": 0.005,
+    "era": 0.308,
+    "onMap": 0.23,
+    "sameArtistN": 0.59,
+    "worlds": 0.284
+   }
+  },
+  {
+   "fold": "one|0",
+   "full": {
+    "tag": 0.255,
+    "untagged": 0.056,
+    "graph": -0.17,
+    "prestige": 0.454,
+    "langShare": -0.026,
+    "era": 0.278,
+    "onMap": 0.228,
+    "sameArtistN": 0.584,
+    "worlds": 0.27
+   }
+  },
+  {
+   "fold": "one|4",
+   "full": {
+    "tag": 0.248,
+    "untagged": 0.057,
+    "graph": -0.169,
+    "prestige": 0.453,
+    "langShare": -0.029,
+    "era": 0.302,
+    "onMap": 0.226,
+    "sameArtistN": 0.589,
+    "worlds": 0.291
+   }
+  },
+  {
+   "fold": "one|2",
+   "full": {
+    "tag": 0.252,
+    "untagged": 0.059,
+    "graph": -0.175,
+    "prestige": 0.463,
+    "langShare": -0.024,
+    "era": 0.302,
+    "onMap": 0.236,
+    "sameArtistN": 0.587,
+    "worlds": 0.293
+   }
+  },
+  {
+   "fold": "one|3",
+   "full": {
+    "tag": 0.25,
+    "untagged": 0.058,
+    "graph": -0.172,
+    "prestige": 0.474,
+    "langShare": -0.018,
+    "era": 0.294,
+    "onMap": 0.255,
+    "sameArtistN": 0.577,
+    "worlds": 0.278
+   }
+  },
+  {
+   "fold": "one|1",
+   "full": {
+    "tag": 0.236,
+    "untagged": -0.099,
+    "graph": -0.154,
+    "prestige": 0.481,
+    "langShare": -0.023,
+    "era": 0.299,
+    "onMap": 0.274,
+    "sameArtistN": 0.578,
+    "worlds": 0.297
+   }
+  },
+  {
+   "fold": "nul|0",
+   "full": {
+    "tag": 0.224,
+    "untagged": 0.054,
+    "graph": -0.167,
+    "prestige": 0.437,
+    "langShare": -0.003,
+    "era": 0.326,
+    "onMap": 0.191,
+    "sameArtistN": 0.598,
+    "worlds": 0.269
+   }
+  },
+  {
+   "fold": "nul|4",
+   "full": {
+    "tag": 0.219,
+    "untagged": 0.054,
+    "graph": -0.166,
+    "prestige": 0.455,
+    "langShare": -0.017,
+    "era": 0.303,
+    "onMap": 0.203,
+    "sameArtistN": 0.607,
+    "worlds": 0.264
+   }
+  },
+  {
+   "fold": "nul|1",
+   "full": {
+    "tag": 0.245,
+    "untagged": 0.054,
+    "graph": -0.169,
+    "prestige": 0.448,
+    "langShare": -0.017,
+    "era": 0.31,
+    "onMap": 0.207,
+    "sameArtistN": 0.587,
+    "worlds": 0.275
+   }
+  },
+  {
+   "fold": "nul|2",
+   "full": {
+    "tag": 0.221,
+    "untagged": 0.056,
+    "graph": -0.175,
+    "prestige": 0.452,
+    "langShare": 0.005,
+    "era": 0.305,
+    "onMap": 0.193,
+    "sameArtistN": 0.608,
+    "worlds": 0.287
+   }
+  },
+  {
+   "fold": "nul|3",
+   "full": {
+    "tag": 0.238,
+    "untagged": 0.053,
+    "graph": -0.188,
+    "prestige": 0.441,
+    "langShare": -0.031,
+    "era": 0.302,
+    "onMap": 0.199,
+    "sameArtistN": 0.602,
+    "worlds": 0.278
+   }
+  },
+  {
+   "fold": "car|2",
+   "full": {
+    "tag": 0.243,
+    "untagged": 0.055,
+    "graph": -0.168,
+    "prestige": 0.455,
+    "langShare": -0.023,
+    "era": 0.295,
+    "onMap": 0.238,
+    "sameArtistN": 0.582,
+    "worlds": 0.291
+   }
+  },
+  {
+   "fold": "car|4",
+   "full": {
+    "tag": 0.236,
+    "untagged": 0.056,
+    "graph": -0.163,
+    "prestige": 0.459,
+    "langShare": -0.016,
+    "era": 0.29,
+    "onMap": 0.232,
+    "sameArtistN": 0.585,
+    "worlds": 0.29
+   }
+  },
+  {
+   "fold": "car|1",
+   "full": {
+    "tag": 0.232,
+    "untagged": 0.056,
+    "graph": -0.168,
+    "prestige": 0.455,
+    "langShare": -0.009,
+    "era": 0.29,
+    "onMap": 0.214,
+    "sameArtistN": 0.595,
+    "worlds": 0.29
+   }
+  },
+  {
+   "fold": "car|3",
+   "full": {
+    "tag": 0.23,
+    "untagged": 0.055,
+    "graph": -0.169,
+    "prestige": 0.462,
+    "langShare": -0.002,
+    "era": 0.297,
+    "onMap": 0.237,
+    "sameArtistN": 0.588,
+    "worlds": 0.272
+   }
+  },
+  {
+   "fold": "car|0",
+   "full": {
+    "tag": 0.231,
+    "untagged": 0.054,
+    "graph": -0.176,
+    "prestige": 0.439,
+    "langShare": -0.003,
+    "era": 0.294,
+    "onMap": 0.2,
+    "sameArtistN": 0.599,
+    "worlds": 0.281
+   }
+  },
+  {
+   "fold": "myo|1",
+   "full": {
+    "tag": 0.24,
+    "untagged": 0.054,
+    "graph": -0.167,
+    "prestige": 0.457,
+    "langShare": -0.025,
+    "era": 0.3,
+    "onMap": 0.226,
+    "sameArtistN": 0.593,
+    "worlds": 0.277
+   }
+  },
+  {
+   "fold": "myo|0",
+   "full": {
+    "tag": 0.227,
+    "untagged": 0.055,
+    "graph": -0.156,
+    "prestige": 0.453,
+    "langShare": -0.021,
+    "era": 0.307,
+    "onMap": 0.215,
+    "sameArtistN": 0.598,
+    "worlds": 0.282
+   }
+  },
+  {
+   "fold": "myo|2",
+   "full": {
+    "tag": 0.24,
+    "untagged": 0.054,
+    "graph": -0.16,
+    "prestige": 0.454,
+    "langShare": -0.028,
+    "era": 0.295,
+    "onMap": 0.225,
+    "sameArtistN": 0.589,
+    "worlds": 0.277
+   }
+  },
+  {
+   "fold": "myo|4",
+   "full": {
+    "tag": 0.232,
+    "untagged": 0.056,
+    "graph": -0.17,
+    "prestige": 0.446,
+    "langShare": 0.019,
+    "era": 0.297,
+    "onMap": 0.202,
+    "sameArtistN": 0.599,
+    "worlds": 0.289
+   }
+  },
+  {
+   "fold": "myo|3",
+   "full": {
+    "tag": 0.239,
+    "untagged": 0.055,
+    "graph": -0.163,
+    "prestige": 0.447,
+    "langShare": -0.013,
+    "era": 0.296,
+    "onMap": 0.218,
+    "sameArtistN": 0.592,
+    "worlds": 0.281
+   }
+  },
+  {
+   "fold": "nihal|3",
+   "full": {
+    "tag": 0.234,
+    "untagged": 0.055,
+    "graph": -0.158,
+    "prestige": 0.443,
+    "langShare": -0.007,
+    "era": 0.291,
+    "onMap": 0.214,
+    "sameArtistN": 0.591,
+    "worlds": 0.284
+   }
+  },
+  {
+   "fold": "nihal|0",
+   "full": {
+    "tag": 0.234,
+    "untagged": 0.054,
+    "graph": -0.162,
+    "prestige": 0.448,
+    "langShare": -0.018,
+    "era": 0.286,
+    "onMap": 0.216,
+    "sameArtistN": 0.586,
+    "worlds": 0.281
+   }
+  },
+  {
+   "fold": "nihal|2",
+   "full": {
+    "tag": 0.222,
+    "untagged": 0.055,
+    "graph": -0.158,
+    "prestige": 0.45,
+    "langShare": 0.002,
+    "era": 0.289,
+    "onMap": 0.201,
+    "sameArtistN": 0.603,
+    "worlds": 0.28
+   }
+  },
+  {
+   "fold": "nihal|4",
+   "full": {
+    "tag": 0.228,
+    "untagged": 0.056,
+    "graph": -0.15,
+    "prestige": 0.453,
+    "langShare": -0.006,
+    "era": 0.287,
+    "onMap": 0.209,
+    "sameArtistN": 0.6,
+    "worlds": 0.281
+   }
+  },
+  {
+   "fold": "nihal|1",
+   "full": {
+    "tag": 0.244,
+    "untagged": 0.054,
+    "graph": -0.16,
+    "prestige": 0.443,
+    "langShare": -0.024,
+    "era": 0.285,
+    "onMap": 0.222,
+    "sameArtistN": 0.579,
+    "worlds": 0.281
+   }
+  },
+  {
+   "fold": "youngchan|0",
+   "full": {
+    "tag": 0.233,
+    "untagged": 0.053,
+    "graph": -0.16,
+    "prestige": 0.448,
+    "langShare": -0.022,
+    "era": 0.291,
+    "onMap": 0.233,
+    "sameArtistN": 0.575,
+    "worlds": 0.272
+   }
+  },
+  {
+   "fold": "youngchan|3",
+   "full": {
+    "tag": 0.234,
+    "untagged": 0.054,
+    "graph": -0.161,
+    "prestige": 0.444,
+    "langShare": -0.009,
+    "era": 0.288,
+    "onMap": 0.223,
+    "sameArtistN": 0.581,
+    "worlds": 0.281
+   }
+  },
+  {
+   "fold": "youngchan|2",
+   "full": {
+    "tag": 0.248,
+    "untagged": 0.054,
+    "graph": -0.161,
+    "prestige": 0.448,
+    "langShare": -0.037,
+    "era": 0.293,
+    "onMap": 0.224,
+    "sameArtistN": 0.579,
+    "worlds": 0.279
+   }
+  },
+  {
+   "fold": "youngchan|1",
+   "full": {
+    "tag": 0.248,
+    "untagged": 0.054,
+    "graph": -0.165,
+    "prestige": 0.442,
+    "langShare": -0.019,
+    "era": 0.303,
+    "onMap": 0.215,
+    "sameArtistN": 0.589,
+    "worlds": 0.271
+   }
+  },
+  {
+   "fold": "youngchan|4",
+   "full": {
+    "tag": 0.247,
+    "untagged": 0.054,
+    "graph": -0.174,
+    "prestige": 0.453,
+    "langShare": -0.031,
+    "era": 0.295,
+    "onMap": 0.206,
+    "sameArtistN": 0.604,
+    "worlds": 0.278
+   }
+  },
+  {
+   "fold": "jinuahn|0",
+   "full": {
+    "tag": 0.236,
+    "untagged": 0.055,
+    "graph": -0.166,
+    "prestige": 0.452,
+    "langShare": -0.015,
+    "era": 0.287,
+    "onMap": 0.217,
+    "sameArtistN": 0.591,
+    "worlds": 0.282
+   }
+  },
+  {
+   "fold": "jinuahn|3",
+   "full": {
+    "tag": 0.236,
+    "untagged": 0.054,
+    "graph": -0.158,
+    "prestige": 0.453,
+    "langShare": -0.022,
+    "era": 0.294,
+    "onMap": 0.214,
+    "sameArtistN": 0.596,
+    "worlds": 0.271
+   }
+  },
+  {
+   "fold": "jinuahn|4",
+   "full": {
+    "tag": 0.234,
+    "untagged": 0.055,
+    "graph": -0.168,
+    "prestige": 0.453,
+    "langShare": -0.011,
+    "era": 0.295,
+    "onMap": 0.226,
+    "sameArtistN": 0.589,
+    "worlds": 0.278
+   }
+  },
+  {
+   "fold": "jinuahn|1",
+   "full": {
+    "tag": 0.242,
+    "untagged": 0.054,
+    "graph": -0.165,
+    "prestige": 0.459,
+    "langShare": -0.025,
+    "era": 0.295,
+    "onMap": 0.233,
+    "sameArtistN": 0.588,
+    "worlds": 0.275
+   }
+  },
+  {
+   "fold": "jinuahn|2",
+   "full": {
+    "tag": 0.243,
+    "untagged": 0.055,
+    "graph": -0.169,
+    "prestige": 0.452,
+    "langShare": -0.021,
+    "era": 0.3,
+    "onMap": 0.226,
+    "sameArtistN": 0.59,
+    "worlds": 0.282
+   }
+  },
+  {
+   "fold": "nicky|1",
+   "full": {
+    "tag": 0.227,
+    "untagged": 0.054,
+    "graph": -0.164,
+    "prestige": 0.449,
+    "langShare": -0.013,
+    "era": 0.294,
+    "onMap": 0.229,
+    "sameArtistN": 0.59,
+    "worlds": 0.278
+   }
+  },
+  {
+   "fold": "nicky|4",
+   "full": {
+    "tag": 0.235,
+    "untagged": 0.054,
+    "graph": -0.161,
+    "prestige": 0.453,
+    "langShare": -0.02,
+    "era": 0.296,
+    "onMap": 0.227,
+    "sameArtistN": 0.589,
+    "worlds": 0.277
+   }
+  },
+  {
+   "fold": "nicky|0",
+   "full": {
+    "tag": 0.247,
+    "untagged": 0.055,
+    "graph": -0.165,
+    "prestige": 0.463,
+    "langShare": -0.019,
+    "era": 0.296,
+    "onMap": 0.236,
+    "sameArtistN": 0.585,
+    "worlds": 0.277
+   }
+  },
+  {
+   "fold": "nicky|2",
+   "full": {
+    "tag": 0.241,
+    "untagged": 0.055,
+    "graph": -0.163,
+    "prestige": 0.457,
+    "langShare": -0.02,
+    "era": 0.294,
+    "onMap": 0.233,
+    "sameArtistN": 0.587,
+    "worlds": 0.278
+   }
+  },
+  {
+   "fold": "nicky|3",
+   "full": {
+    "tag": 0.241,
+    "untagged": 0.055,
+    "graph": -0.163,
+    "prestige": 0.453,
+    "langShare": -0.018,
+    "era": 0.302,
+    "onMap": 0.227,
+    "sameArtistN": 0.588,
+    "worlds": 0.278
+   }
+  },
+  {
+   "fold": "after_vinyl|0",
+   "full": {
+    "tag": 0.235,
+    "untagged": 0.055,
+    "graph": -0.163,
+    "prestige": 0.451,
+    "langShare": -0.02,
+    "era": 0.292,
+    "onMap": 0.225,
+    "sameArtistN": 0.582,
+    "worlds": 0.294
+   }
+  },
+  {
+   "fold": "after_vinyl|4",
+   "full": {
+    "tag": 0.236,
+    "untagged": 0.055,
+    "graph": -0.164,
+    "prestige": 0.451,
+    "langShare": -0.018,
+    "era": 0.294,
+    "onMap": 0.222,
+    "sameArtistN": 0.586,
+    "worlds": 0.287
+   }
+  },
+  {
+   "fold": "after_vinyl|3",
+   "full": {
+    "tag": 0.237,
+    "untagged": 0.055,
+    "graph": -0.164,
+    "prestige": 0.451,
+    "langShare": -0.018,
+    "era": 0.294,
+    "onMap": 0.222,
+    "sameArtistN": 0.586,
+    "worlds": 0.287
+   }
+  },
+  {
+   "fold": "after_vinyl|1",
+   "full": {
+    "tag": 0.236,
+    "untagged": 0.054,
+    "graph": -0.163,
+    "prestige": 0.452,
+    "langShare": -0.017,
+    "era": 0.295,
+    "onMap": 0.222,
+    "sameArtistN": 0.587,
+    "worlds": 0.279
+   }
+  },
+  {
+   "fold": "after_vinyl|2",
+   "full": {
+    "tag": 0.237,
+    "untagged": 0.055,
+    "graph": -0.164,
+    "prestige": 0.451,
+    "langShare": -0.018,
+    "era": 0.294,
+    "onMap": 0.222,
+    "sameArtistN": 0.586,
+    "worlds": 0.287
+   }
+  },
+  {
+   "fold": "naked_mag|0",
+   "full": {
+    "tag": 0.243,
+    "untagged": 0.054,
+    "graph": -0.173,
+    "prestige": 0.448,
+    "langShare": -0.011,
+    "era": 0.299,
+    "onMap": 0.223,
+    "sameArtistN": 0.59,
+    "worlds": 0.276
+   }
+  },
+  {
+   "fold": "naked_mag|1",
+   "full": {
+    "tag": 0.237,
+    "untagged": 0.054,
+    "graph": -0.166,
+    "prestige": 0.455,
+    "langShare": -0.01,
+    "era": 0.301,
+    "onMap": 0.224,
+    "sameArtistN": 0.59,
+    "worlds": 0.275
+   }
+  },
+  {
+   "fold": "naked_mag|3",
+   "full": {
+    "tag": 0.245,
+    "untagged": 0.055,
+    "graph": -0.163,
+    "prestige": 0.456,
+    "langShare": -0.026,
+    "era": 0.294,
+    "onMap": 0.224,
+    "sameArtistN": 0.588,
+    "worlds": 0.283
+   }
+  },
+  {
+   "fold": "naked_mag|2",
+   "full": {
+    "tag": 0.239,
+    "untagged": 0.054,
+    "graph": -0.162,
+    "prestige": 0.449,
+    "langShare": -0.02,
+    "era": 0.303,
+    "onMap": 0.221,
+    "sameArtistN": 0.59,
+    "worlds": 0.282
+   }
+  },
+  {
+   "fold": "naked_mag|4",
+   "full": {
+    "tag": 0.234,
+    "untagged": 0.055,
+    "graph": -0.164,
+    "prestige": 0.454,
+    "langShare": -0.007,
+    "era": 0.301,
+    "onMap": 0.223,
+    "sameArtistN": 0.589,
+    "worlds": 0.284
+   }
+  }
+ ],
+ "secs": 1564
+}

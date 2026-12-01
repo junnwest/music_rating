@@ -68,3 +68,7 @@ apps/web/scripts/*.log
 apps/web/scripts/data/*.log
 GENRE_VOCAB_DUMP.tsv
 MB_GENRES.txt
+
+# Offline ML lab data (large, regenerable)
+lab/data/
+lab/**/__pycache__/

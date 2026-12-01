@@ -1,0 +1,12 @@
+{
+ "user": "zero",
+ "layoutVersion": 2,
+ "artists": 21,
+ "pairs": 210,
+ "rho_audio": 0.41116902553669826,
+ "p_audio": 0.000999000999000999,
+ "rho_tags": 0.671668615744445,
+ "p_tags": 0.000999000999000999,
+ "rho_audio_tags": 0.568715843896687,
+ "partial_audio_given_tags": 0.04788579234372623
+}

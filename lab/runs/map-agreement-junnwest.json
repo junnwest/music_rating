@@ -1,0 +1,12 @@
+{
+ "user": "junnwest",
+ "layoutVersion": 2,
+ "artists": 14,
+ "pairs": 91,
+ "rho_audio": 0.37900939640070075,
+ "p_audio": 0.01098901098901099,
+ "rho_tags": 0.48797579232361843,
+ "p_tags": 0.000999000999000999,
+ "rho_audio_tags": 0.39198917025003976,
+ "partial_audio_given_tags": 0.2337828679201335
+}

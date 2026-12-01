@@ -4,6 +4,38 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-11-30 (Windows, side session) — Taste model plan (`docs/TASTE_MODEL_PLAN.md`). Plan only, no code.** Jun asked for a practical ML project on the taste map (LoRA / diffusion / flow-matching / NLP as candidates).
+- Read `lib/tasteMap` (features, metric, nearby, place), `lib/taste` (embeddings, albumVector, artistPrior, recommendations), the build scripts and TASTE_MAP_PLAN / RESONANCE_PLAN.
+- Read-only prod inventory with the anon key (lower bound; private ratings and taste-map tables are hidden): 308 ratings / 18 raters / max 65 per user, 32 review texts, 0 pairwise, 249 rated albums (33 with ≥2 raters). Catalog: 840,054 release groups, 472,012 tagged, 394,325 jina, 726,975 covers, 232 similar-artist rows.
+- Corrections for the record: `genre-embeddings.json` is tag-tag PPMI (not user co-occurrence); `metric.ts` already learns a per-user metric from the map.
+- Ranked: A) learned implicit "log next" ranker, eval Recall/NDCG@20 with a cross-artist slice; B) catalog album encoder (covers + jina + artist prior), gated tag fill; C) Claude reranker. LoRA, flow-matching and MF parked with revisit conditions. Waiting on Jun.
+
+**2026-11-30 (same side session, later) — Taste model design A evaluated; ship gate fails.** Jun approved A → B → C.
+- New `apps/web/scripts/eval-ranker.ts` (read-only, service key). Leave-one-out per rated album/EP with a cover; candidates = the live nearby graph + tag pools, unrated albums by rated artists and 300 random catalog albums. Scorers: popularity, the live `rankNearby` formula, For You pass-1 `worldAffinity` (tags only, no dislike penalty), and a listwise-softmax head (5 folds, trained on other users + other folds), with and without the same-artist features.
+- 13 users, 397 groups (145 cross-artist), ~990 candidates each. Cross-artist R@20: nearby 0.083, worlds 0.076, learned 0.000, learned-nosame 0.069. All: learned 0.254, but only through the same-artist count. Gate CI learned-nosame − nearby [−0.037, 0.001]. Fit weights show retrieval bias (graph negative, untagged positive).
+- Decision (plan §5): keep the hand weights, no production change. Next is B. Results in `docs/TASTE_MODEL_PLAN.md` §6 and `scripts/data/ranker-eval-2026-11-30.json`.
+
+**2026-11-30 (same side session, evening) — Taste model design B prototype: cover art vs the artist prior.** Jun: "Start B prototype", approved the downloads, "consider cluster".
+- `apps/web/scripts/export-encoder-sample.ts` (read-only): 20k tagged albums/EPs with covers from 3,028 random artists. Per album it writes the labels (taxonomy closure of its own tags), the artist prior without the album, `breaking` / `breakingGenre` flags (3.2% / 4.1%) and the jina vector. Output goes to `lab/data/` (now in `.gitignore`).
+- `lab/encoder/embed_covers.py` (download + CLIP ViT-B/32 embed; the download needs only `requests`). `fetch_covers.sh` is a curl fetcher for the Hoffman2 DTN (Python 3.6, no requests).
+  - Covers: 2,150 fetched locally at 0.7/s, 18,317 from the DTN in 25 min, then copied back (805 MB). Embedded 19,956 on CPU in 7 min.
+  - The installed torch cu126 has no sm_120 kernels for the RTX 5060, so `pick_device()` probes and falls back to CPU.
+- `lab/encoder/probe.py`: multi-label logistic probes, split by artist, L2 picked on the validation split.
+  - LRAP all / breaking: prior-raw 0.840 / 0.396, prior+cover 0.816 / 0.464, prior+jina 0.882 / 0.739 (leaky: jina text includes tags).
+  - Breaking slice: prior+cover − prior +0.018 [+0.001, +0.036]. Results in `lab/runs/encoder-probe-2026-11-30.json`.
+- Decision: the cover branch stops (no map block, no image LoRA). Next options are in plan §7: a leak-free text re-embed, audio, or C.
+
+**2026-12-01 (overnight, same side session, autonomous) — Taste model: T1 / A1–A6 / C.** Jun: "continue to end. I approve all"; the audio branches and "when done push" were relayed from the CS269 session.
+- Pre-registered every gate in plan §8 before fetching any audio or scoring any probe. Results ranked in §9.
+- **T1 text:** `export-encoder-texts.ts` (read-only) + `lab/encoder/embed_texts.py` (intfloat/multilingual-e5-base, CPU). Clean `title by artist`: +0.017 [−0.001, +0.035], fail. With tags: +0.46, so jina's §7 lead was leakage.
+- **Audio:** `lab/audio/fetch_clips.py` matched 1,662 of 3,000 albums on Deezer (55%; 329 of 646 breaking). `embed_audio.py` ran clap / clapmusic / ast / desc on CPU (the RTX 5060 is unusable with torch cu126); the 4,653 clips were deleted afterwards.
+  - The probe got an `--audio` mode. AST passes (+0.068 [+0.035, +0.103]). CLAP +0.048 [+0.012, +0.089] misses the +0.05 bar. Descriptors +0.028, music CLAP +0.013.
+  - Music CLAP loads every weight under transformers 4.57, so no pinned venv. MERT skipped (`trust_remote_code`); AST stood in.
+- **A6:** `export-taste-map-albums.ts` (read-only) + `map_agreement.py`. zero ρ 0.41 (p 0.001), junnwest 0.38 (p 0.011); tags 0.67 / 0.49; partial audio given tags 0.05 / 0.23.
+- **C:** `eval-ranker.ts --dump` writes pairs + histories + top-100 per group. `lab/rerank/pairwise.py` dry-runs; no Anthropic credential exists on this PC, so nothing was sent.
+- **A4:** pre-registered after A2 passed; AST re-scoring of the top-100 `nearby` candidates (810/1,252 albums with audio, clips deleted). **Fail:** cross-artist R@20 0.061 vs 0.096; every w > 0 is worse.
+- Gotchas: `python -I` ignores `PYTHONIOENCODING` (the scripts now reconfigure stdout to UTF-8); a `-T1` argument value needs `--tag=-T1`.
+
 **2026-11-05 (Windows, afternoon) — Taste map 2D: realms + provinces, fitted names, schematic style prototypes (pushed; allowlisted accounts only).** Jun saw several KOREAN HIP-HOP labels on junnwest's map.
 - **Cause:** Louvain at resolution 2 splits junnwest's hip-hop scene into 4 communities. The palette has one hip-hop hue, so all 4 were named "Korean Hip-Hop". The old clash rule only appended a second tag, and these had none.
 - **Fix** (`lib/tasteMap/regions.ts`): countries with the same name form a **realm** (`Atlas.realms`). Each country in a shared realm is a **province** (`Country.sub`), named after its most central artist (intra-country weighted degree × mass), with a second artist added when two provinces would otherwise share a name. junnwest now has one Korean Hip-Hop realm with 4 provinces: 창모 / Kid Milli / Beenzino / YUMDDA.
