@@ -12,6 +12,13 @@ learned-nosame (design A's head), and Claude. Slices: all, cross-artist.
 
   python -I lab/rerank/pairwise.py                       # dry run: baselines + cost estimate, no API calls
   python -I lab/rerank/pairwise.py --run [--max-pairs 150] [--users zero,junnwest,one]
+  python -I lab/rerank/pairwise.py --export-batches DIR [--batch 10]   # blind batches for agents
+  python -I lab/rerank/pairwise.py --score DIR [--tokens N]            # score DIR/answers-*.json
+
+--export-batches is the no-API-key route: each batch file holds one user's history (minus
+every album held out in that batch, so no answer leaks between questions) and ~10 A/B
+questions, with no key. The key goes to DIR/key.json. Claude Code subagents answer each
+batch into DIR/answers-<k>.json ({"q1": ["B", 0.7], ...}); --score then grades them.
 
 --run needs the `anthropic` package and a credential the SDK can find (ANTHROPIC_API_KEY
 or an `ant auth login` profile). It never uses a key from source.
@@ -72,6 +79,10 @@ def main() -> None:
     ap.add_argument("--max-pairs", type=int, default=150)
     ap.add_argument("--seed", type=int, default=3)
     ap.add_argument("--effort", default="low")
+    ap.add_argument("--export-batches", metavar="DIR")
+    ap.add_argument("--batch", type=int, default=10)
+    ap.add_argument("--score", metavar="DIR")
+    ap.add_argument("--tokens", type=int, default=0, help="agent tokens spent, recorded in the run file")
     args = ap.parse_args()
 
     pairs = [json.loads(l) for l in (DATA / "ranker-pairs.jsonl").open(encoding="utf-8")]
@@ -108,6 +119,62 @@ def main() -> None:
           f"(upper bound, no cache; {in_chars / 3.5 / 1000:.0f}k input tokens)")
     if pairs:
         print("\nsample question (history omitted):\n" + prompt_for(pairs[0])[1])
+
+    if args.export_batches:
+        out = Path(args.export_batches)
+        out.mkdir(parents=True, exist_ok=True)
+        key, k = {}, 0
+        for u in sorted({p["user"] for p in pairs}):
+            up = [p for p in pairs if p["user"] == u]
+            for j in range(0, len(up), args.batch):
+                chunk = up[j: j + args.batch]
+                held = {p["heldOut"] for p in chunk}
+                hist = [h for h in hists.get(u, []) if h["id"] not in held]
+                lines = [SYSTEM.replace('Answer with one line', 'For each question, answer with'), "",
+                         "The listener's logged albums (rating, title — artist):", history_text(hist, ""), ""]
+                for p in chunk:
+                    qid = f"b{k}q{len(key) + 1}"
+                    a, b = (p["pos"], p["neg"]) if p["aIsPos"] else (p["neg"], p["pos"])
+                    lines += [f"[{qid}]", f"A: {fmt(a)}", f"B: {fmt(b)}", ""]
+                    key[qid] = {"aIsPos": p["aIsPos"], "crossArtist": p["crossArtist"], "user": u}
+                (out / f"batch-{k}.txt").write_text("\n".join(lines), encoding="utf-8")
+                k += 1
+        (out / "key.json").write_text(json.dumps(key), encoding="utf-8")
+        print(f"\nwrote {k} batches ({len(key)} questions) to {out}; key in key.json")
+        return
+    if args.score:
+        d = Path(args.score)
+        key = json.loads((d / "key.json").read_text(encoding="utf-8"))
+        ans = {}
+        for f in sorted(d.glob("answers-*.json")):
+            ans.update(json.loads(f.read_text(encoding="utf-8")))
+        got = []
+        for qid, kq in key.items():
+            letter, prob = (ans.get(qid) or [None, 0.5])[:2]
+            prob = min(1.0, max(0.5, float(prob or 0.5)))
+            if letter not in ("A", "B"):
+                got.append((kq, 0.5))
+                continue
+            got.append((kq, prob if (letter == "A") == kq["aIsPos"] else 1 - prob))
+        print(f"\nClaude Code subagents: {sum(q in ans for q in key)}/{len(key)} answered")
+        for name in slices:
+            sel = [q for kq, q in got if name == "all" or kq["crossArtist"]]
+            a = sum(1.0 if q > 0.5 else 0.5 if q == 0.5 else 0.0 for q in sel) / max(1, len(sel))
+            brier = sum((1 - q) ** 2 for q in sel) / max(1, len(sel))
+            m = len(sel)
+            # 90% bootstrap CI of accuracy
+            rb = random.Random(7)
+            hits = [1.0 if q > 0.5 else 0.5 if q == 0.5 else 0.0 for q in sel]
+            bs = sorted(sum(rb.choice(hits) for _ in range(m)) / m for _ in range(2000)) if m else [0.0]
+            result["slices"][name].update(claude=a, claudeBrier=brier, claudeCI90=[bs[100], bs[1900]] if m else None)
+            print(f"  {name:13} n={m:3}  claude {a:.3f} [{bs[100]:.3f}, {bs[1900]:.3f}]  (Brier {brier:.3f}; 0.25 = coin flip)")
+        result.update(route="claude-code-subagents", batch=args.batch, agentTokens=args.tokens)
+        o = ROOT / "runs"
+        o.mkdir(exist_ok=True)
+        f = o / f"rerank-pairwise-agents-{dt.date.today().isoformat()}.json"
+        f.write_text(json.dumps(result, indent=1))
+        print(f"wrote {f}")
+        return
 
     if not args.run:
         print("\ndry run: no API calls. Add --run with a credential to evaluate Claude.")

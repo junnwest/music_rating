@@ -1,0 +1,36 @@
+{
+ "model": "claude-opus-5-5",
+ "effort": "low",
+ "n": 150,
+ "slices": {
+  "all": {
+   "n": 150,
+   "popularity": 0.43666666666666665,
+   "nearby": 0.32666666666666666,
+   "worlds": 0.61,
+   "learnedNosame": 0.6333333333333333,
+   "claude": 0.8666666666666667,
+   "claudeBrier": 0.10935933333333334,
+   "claudeCI90": [
+    0.82,
+    0.9133333333333333
+   ]
+  },
+  "cross-artist": {
+   "n": 56,
+   "popularity": 0.35714285714285715,
+   "nearby": 0.42857142857142855,
+   "worlds": 0.5089285714285714,
+   "learnedNosame": 0.5892857142857143,
+   "claude": 0.7321428571428571,
+   "claudeBrier": 0.16922678571428573,
+   "claudeCI90": [
+    0.625,
+    0.8214285714285714
+   ]
+  }
+ },
+ "route": "claude-code-subagents",
+ "batch": 10,
+ "agentTokens": 954254
+}

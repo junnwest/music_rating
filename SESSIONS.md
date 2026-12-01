@@ -25,6 +25,12 @@ Historical record of shipped features and session notes. Not needed at conversat
   - Breaking slice: prior+cover − prior +0.018 [+0.001, +0.036]. Results in `lab/runs/encoder-probe-2026-11-30.json`.
 - Decision: the cover branch stops (no map block, no image LoRA). Next options are in plan §7: a leak-free text re-embed, audio, or C.
 
+**2026-12-01 (later, same side session) — Taste model C run with Claude Code subagents.** Jun: "just run it with agents and monitor token".
+- `lab/rerank/pairwise.py` gained `--export-batches DIR` and `--score DIR`. The export writes blind batches of ≤ 10 questions, one user each, with every held-out album in the batch removed from that batch's history so answers can't leak between questions. The key goes to `key.json`.
+- 16 fresh subagents (Opus 5.5), one per batch; 150/150 answered; 954,254 subagent tokens.
+- Cross-artist accuracy 0.732 [0.625, 0.821] vs learned-nosame 0.589, worlds 0.509, nearby 0.429, popularity 0.357. All pairs: 0.867, but that is inflated, because negatives are never by an artist the user rated. Plan §10.
+- Exploratory: no gate pre-registered, n = 56, and Claude knows these albums from pretraining. Proposed next: C2 listwise top-20 rerank with an A4-style gate.
+
 **2026-12-01 (overnight, same side session, autonomous) — Taste model: T1 / A1–A6 / C.** Jun: "continue to end. I approve all"; the audio branches and "when done push" were relayed from the CS269 session.
 - Pre-registered every gate in plan §8 before fetching any audio or scoring any probe. Results ranked in §9.
 - **T1 text:** `export-encoder-texts.ts` (read-only) + `lab/encoder/embed_texts.py` (intfloat/multilingual-e5-base, CPU). Clean `title by artist`: +0.017 [−0.001, +0.035], fail. With tags: +0.46, so jina's §7 lead was leakage.

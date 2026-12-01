@@ -55,6 +55,11 @@ Features shipped as of 2026-06-08: Daily Question, preferred streaming platform,
 
 ### ► START HERE — next session checklist
 
+> **2026-12-01 (later) — Taste model C run through Claude Code subagents (no API key needed): on cross-artist held-out pairs Claude picks the album the listener logged 0.732 [0.625, 0.821] of the time vs 0.589 for design A's learned head (chance 0.5).** Exploratory (no pre-registered gate), n = 56 from 3 allowlisted users, and pairwise is not ranking. Details and caveats: [`docs/TASTE_MODEL_PLAN.md`](docs/TASTE_MODEL_PLAN.md) §10.
+> - **Tokens:** 954k subagent tokens for 150 questions (16 fresh agents, ~59.6k each, almost all fixed agent context).
+> - **How:** `lab/rerank/pairwise.py --export-batches DIR`, then one subagent per batch writes `DIR/answers-<k>.json`, then `--score DIR`.
+> - **Next if wanted:** C2, a listwise rerank of `nearby`'s top 20 with an A4-style R@20 gate. Pre-register the gate first.
+
 > **2026-12-01 (overnight, autonomous) — Taste model: audio and text branches run against pre-registered gates. AST audio passes; CLAP misses narrowly; clean text, descriptors and music CLAP fail; C is built but needs an API key.** Ranked table: [`docs/TASTE_MODEL_PLAN.md`](docs/TASTE_MODEL_PLAN.md) §9 (pre-registration §8). Details in SESSIONS.
 > - **Best signal:** AST (AudioSet) on Deezer previews adds +0.068 LRAP [+0.035, +0.103] over the probe trained on the artist prior, on albums that break from their artist (1,662 albums with audio, 55% Deezer coverage). It helps only where the prior is wrong. The raw prior still wins on all albums.
 > - **A6:** audio distance agrees with zero's arranged map (ρ 0.41, p 0.001), but tags agree more (0.67), and audio adds little beyond tags for zero.

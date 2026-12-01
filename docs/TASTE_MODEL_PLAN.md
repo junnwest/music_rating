@@ -252,7 +252,7 @@ Raw numbers: `lab/runs/encoder-probe-2026-12-01-T1.json`, `encoder-probe-2026-12
 | 5 | T1 leak-free text (e5, `title by artist`) | +0.017 [−0.001, +0.035] on 16.7k albums; +0.007 on the audio subset | ❌ |
 | — | A6 audio vs the arranged map | zero ρ = 0.41 (p = 0.001, 21 artists); junnwest ρ = 0.38 (p = 0.011, 14 artists). Tags ρ = 0.67 / 0.49; audio given tags (partial) 0.05 / 0.23 | ✅ pass as pre-registered (p < 0.05), but audio adds little beyond tags for zero |
 | — | A4 AST in `nearby` (downstream) | 115 cross-artist groups (held-out album has audio in 63): R@20 **0.061 vs 0.096** for `nearby` alone; NDCG@20 0.019 vs 0.039, difference [−0.044, +0.002]. Every w > 0 lowers R@20 | ❌ **fail** |
-| — | C (Claude reranker) | built (`lab/rerank/pairwise.py`), dry run only: no Anthropic credential on this machine. Baseline pairwise accuracy on 145 cross-artist pairs (random pool negatives, chance 0.5): nearby 0.497, worlds 0.579, learned-nosame 0.614 | not run |
+| — | C (Claude reranker) | run later on 2026-12-01 through Claude Code subagents (§10): cross-artist pairwise accuracy **0.732 [0.625, 0.821]** vs learned-nosame 0.589, worlds 0.509, nearby 0.429 (56 pairs, 3 allowlisted users) | no gate was pre-registered; see §10 |
 
 **Audio subset facts.**
 - **Deezer coverage:** 1,662 of 3,000 albums matched with ≥ 1 preview (55%; 1,228 had no match, 110 no preview), including 329 of 646 breaking albums. 4,653 clips in all, deleted after embedding. Only vectors are kept.
@@ -277,4 +277,34 @@ Raw numbers: `lab/runs/encoder-probe-2026-12-01-T1.json`, `encoder-probe-2026-12
 2. It does not improve recommendations when used as a taste centroid (A4).
 3. The next sensible step is a **placement-side** use: run AST only when an album's tags disagree with its artist prior (or it has none), and use it to propose genre tags behind a confidence gate (the CS269 certified-labeling pattern). Measure it as precision of the new tags.
 4. Before any production use: Deezer coverage (55%) and preview licensing.
-5. C (Claude reranker) is ready to run as soon as an API credential exists.
+5. C (Claude reranker) was run later the same day; see §10.
+
+## 10. C run through Claude Code subagents (2026-12-01)
+
+Jun: "just run it with agents and monitor token". With no API key on this PC, the questions went to Claude Code subagents (Opus 5.5, the model `pairwise.py --run` would use) instead of the Messages API. Raw numbers: `lab/runs/rerank-pairwise-agents-2026-12-01.json`.
+
+**Protocol.**
+- `pairwise.py --export-batches DIR` wrote the same 150 pairs (seed 3; users zero, junnwest, one) as 16 blind batch files of ≤ 10 questions, one user per batch. The answer key stayed in `DIR/key.json`.
+- Each batch got its own fresh subagent, told to read only its batch file, and to run no code. A shared agent would have seen other batches' histories, which contain their held-out albums.
+- Each batch's history drops **every** album held out in that batch, not only the question's own. Otherwise question 2's history would give away question 1's answer. So histories are up to 10 albums shorter than in the API protocol.
+- `pairwise.py --score DIR` graded the answers. All 150 were answered and parsed.
+
+**Result** (pairwise accuracy, chance 0.5; 90% bootstrap interval):
+
+| Slice | n | Claude | learned-nosame | worlds | nearby | popularity |
+|---|---|---|---|---|---|---|
+| cross-artist | 56 | **0.732** [0.625, 0.821] (Brier 0.169) | 0.589 | 0.509 | 0.429 | 0.357 |
+| all | 150 | 0.867 [0.820, 0.913] (Brier 0.109) | 0.633 | 0.610 | 0.327 | 0.437 |
+
+**Tokens.** 954,254 subagent tokens in all, about 59.6k per agent. Nearly all of that is Claude Code's fixed per-agent context; each batch file is only about 2–3k tokens. The same questions through the API were estimated at about 216k input tokens (~$2). Through agents the run used no API key and ran on the plan, at about 4× the tokens.
+
+**How to read it.**
+- **The cross-artist row is the one that counts.** The "all" row is inflated: negatives are never by an artist the user rated, so a same-artist question is solved by "pick the artist in the history".
+- **On cross-artist pairs Claude beats every baseline,** including design A's learned head. Its interval's lower bound (0.625) is above learned-nosame's 0.589. It is also not picking the famous album: popularity scores 0.357 here, so the logged album is usually the *less* popular one.
+- **Caveats:**
+  - No gate was pre-registered for C, so this is exploratory.
+  - n = 56 from three developer accounts.
+  - Claude knows these albums from pretraining. Some of the win may be telling a plausible listen from a random catalog filler, rather than taste.
+- **Pairwise is not ranking.** A pair against one random pool album is far easier than putting the logged album in a top 20 (`nearby` scores 0.429 here but 0.096 R@20 in A4).
+
+**Next step, if Jun wants it (pre-register first):** **C2**, a listwise rerank of `nearby`'s top 20 for the same cross-artist held-out groups. Gate: R@20 above `nearby`'s on the same groups, and an NDCG@20 difference whose 90% interval excludes 0, as in A4. It can run the same way, one subagent per group batch, or through the API once a key exists.
