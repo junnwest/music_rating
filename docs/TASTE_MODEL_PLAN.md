@@ -415,3 +415,29 @@ Neither reaches AUC 0.70, and neither 95% interval reaches 0.60 even at its top.
 **Takeaway.** AST helps *place* an album once we know it breaks (§9: +0.068 LRAP on breaking albums), but cannot tell us *which* albums break. Distance from the sibling mean mixes genuine genre breaks with ordinary within-artist variation (live albums, remasters, side projects, production changes). The §9 bottom line ("AST-backed tag proposals behind a confidence gate") still needs a trigger; audio distance is not it. Remaining options: trigger on catalog-tag disagreement with the artist (44% confirmed) and use AST only to rank the proposed tags, or drop the gate idea.
 
 Clips deleted after embedding; only vectors kept (gitignored).
+
+## 15. A8 pre-registration: MAEST (Discogs styles from audio) against RateYourMusic (written 2026-12-02, before any MAEST clip was fetched or scored)
+
+The CS269 session relayed Jun's approval ("sure, try that, against rym tags"). A7 failed, and AST's AudioSet labels are too coarse for genre. MAEST (`mtg-upf/discogs-maest-30s-pw-129e`, CC BY-NC-SA, research use only) is the AST architecture trained to predict 400 Discogs genre---style labels from 30 s of 16 kHz audio. It is used as is, with **no training and nothing tuned on these albums**.
+
+**Model and inputs.**
+- Loaded as `ASTForAudioClassification`. The model's custom feature extractor (`feature_extraction_maest.py`: 96-bin slaney mel, n_fft 512, hop 256, log10(1 + 10⁴·x), pad/truncate to 1,876 frames, normalise (x − 2.0676) / (2 × 1.2683)) was read and is re-implemented in `embed_audio.py`, so no remote code runs.
+- Each Deezer preview (≈ 30 s) is used whole. Same fetch rules as A1–A7 (`fetch_clips.py`, normalised title and artist match, ≤ 3 previews). The A7 clips were deleted, so previews are fetched again; earlier "no match" results stand.
+- Per clip: sigmoid of the 400 logits (the model is multi-label) and the 768-d pooled embedding. Album = mean over clips. Clips are deleted afterwards.
+- A style's name is the part after `---` (e.g. `Rock---Shoegaze` → `Shoegaze`).
+
+**MAEST family.** The top 5 styles by album probability, in order, go through the same mapping as the RYM family in CS269 (`src/audit-rym.ts`): sillajuku's `chooseWorld` with these names as the album's only genres (the `agent` source, no artist evidence). No family → counted as wrong in (a) and left out of (c), with the count reported.
+
+**Data.** The CS269 audit albums (`rym-audit.jsonl`, 49 found on RYM; `audit-key.json`). Of these, 27 have RYM primary genres and a Deezer match, so n is about 25 for (a) and (c). Every metric states its n.
+
+**Metrics** (Wilson 95% intervals for rates; paired bootstrap over albums for differences):
+- **(a) Family accuracy.** Share where the MAEST family equals the RYM family, on albums with a RYM family and audio. On the same albums, two baselines: the artist family, and the catalog-tag family (`truthFamily`; 17/39 overall).
+- **(b) Tag overlap.** On albums with RYM primary genres and audio: share where any RYM primary genre appears among MAEST's top 5, and top 10, style names. Names are compared after lowercasing and removing everything but letters and digits. Also reported: how many distinct RYM primary genres in the audit have a same-name Discogs style at all.
+- **(c) Break detection.** Among albums with a RYM family, audio and a MAEST family: rate of MAEST family ≠ artist family where RYM ≠ artist ("truly breaks"), minus the same rate where RYM = artist. Zero-shot CLAP in CS269 had 85.5% vs 80.6% (gap 4.9 points).
+
+**Reading (fixed now).**
+- **(a) passes** if MAEST's accuracy is above the artist-family baseline on the same albums. It is **clear** if the paired bootstrap 95% lower bound of the difference is above 0; otherwise it is **suggestive**.
+- **(c) passes** if the gap is ≥ 20 points.
+- With n ≈ 25, a pass means "worth the larger test", not a product decision.
+
+**Secondary (only after (a)–(c) are reported).** Rerun A7 with MAEST on the same 1,515 qualifying albums and siblings, same `breakingGenre` label and same gate (AUC ≥ 0.70, 95% lower bound > 0.60). Two scores: Jensen–Shannon distance between the album's style distribution and the sibling mean (the sigmoid outputs renormalised to sum to 1), and 1 − cosine in the embedding space. The bootstrap is clustered by artist, as in §13.
