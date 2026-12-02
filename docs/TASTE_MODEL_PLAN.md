@@ -353,3 +353,37 @@ Raw numbers: `lab/runs/rerank-listwise-agents-2026-12-01.json`. 9 fresh subagent
 1. The sampled-candidate protocol (inject the positive into a fixed pool) cannot evaluate a content-aware judge. The §10 pairwise figure (0.732) may carry part of the same effect, because its negatives are pool albums too.
 2. A fair test needs negatives that are drawn like the positive: for example, other users' logged albums matched on popularity, which is what the placebo did. Against those, Claude is at about 0.59.
 3. **Recommendation:** C stays parked as a ranker. If it comes back, it should be as the explainer from §3 ("why this album"), judged by Jun, not by a recall metric.
+
+## 13. A7 pre-registration: can audio *detect* that an album breaks from its artist? (written 2026-12-02, before any sibling audio was fetched or any distance scored)
+
+The CS269 session relayed Jun's approval ("yes"). This is the gate §9 asks for: "raw prior unless the album looks like it breaks". The CS269 zero-shot rule "CLAP genre vote ≠ artist family" failed as a detector: it fired on 85.5% of deviant and 80.6% of typical albums. So A7 names no genres; it measures how far an album *sounds* from the artist's other albums.
+
+**Data.**
+- **Albums:** the 1,662 albums of the §9 audio subset that have AST vectors.
+- **Siblings:** the other albums/EPs by the same artist in the 20k design-B sample. Up to 5 new ones per artist are fetched, and subset albums by the same artist count too.
+- **Fetch and embed:** the same Deezer rules as A1–A5 (`fetch_clips.py`: normalised title and artist match, ≤ 3 previews) and the same AST embedding (middle 10 s, mean over clips). Clips are deleted after embedding; only vectors are kept.
+- **Qualifying albums:** those with **≥ 2 siblings with audio**. The count is reported.
+- **Label:** `breakingGenre` from `export-encoder-sample.ts`.
+
+**Scores** (vectors L2-normalised):
+- **raw** = 1 − cos(album, mean of its siblings).
+- **norm** = raw ÷ the artist's own spread. The spread is the mean, over siblings, of each sibling's distance to the mean of the other siblings. It needs ≥ 2 siblings, and keeps varied artists from false-alarming.
+
+**Metrics.**
+- AUC for breaking vs not, with a bootstrap over **artists** (an artist's albums share siblings).
+- Precision when the top 10% by score are flagged, against the base rate.
+- For context, not a gate:
+  - Random is 0.5.
+  - The catalog-tag flag defines the label, so it has no AUC. Its trustworthiness is the RYM confirmation rate from CS269: 44% of breaking catalog tags confirmed.
+
+**Gate.** At least one of raw and norm has AUC ≥ 0.70 **and** a 95% bootstrap lower bound > 0.60. The interval is 95% rather than 90% because two scores get a try.
+
+**Independent check (reported, not gated).**
+- The CS269 RYM-audit albums with a RYM family (n ≤ 39).
+- Label "truly breaks" = RYM family ≠ artist family (`results/audit-rym.md` table, `data/audit-key.json`).
+- Their siblings are fetched the same way (read-only export of up to 5 other albums/EPs per artist).
+- Report AUC with its interval and the n that qualify.
+
+**If the gate passes:**
+- Product rule: use the raw prior, except for albums whose score is above the top-10% threshold, which get the prior+AST probe.
+- Measure it in LRAP on all probe-test albums, against the raw prior.
