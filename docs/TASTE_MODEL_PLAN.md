@@ -308,3 +308,27 @@ Jun: "just run it with agents and monitor token". With no API key on this PC, th
 - **Pairwise is not ranking.** A pair against one random pool album is far easier than putting the logged album in a top 20 (`nearby` scores 0.429 here but 0.096 R@20 in A4).
 
 **Next step, if Jun wants it (pre-register first):** **C2**, a listwise rerank of `nearby`'s top 20 for the same cross-artist held-out groups. Gate: R@20 above `nearby`'s on the same groups, and an NDCG@20 difference whose 90% interval excludes 0, as in A4. It can run the same way, one subagent per group batch, or through the API once a key exists.
+
+## 11. C2 pre-registration: Claude as a listwise reranker (written 2026-12-01, before any C2 run)
+
+Jun: "Yes, run C2". Script: `lab/rerank/listwise.py`. It runs through Claude Code subagents, the same way as §10.
+
+**Groups and candidates.**
+- **Groups:** the 61 cross-artist held-out groups of the 3 allowlisted users (one 31, junnwest 21, zero 9), from `eval-ranker.ts --dump`.
+- **Candidate list:** `nearby`'s top 100 plus the logged album, the same set A4 used. The order is shuffled, and Claude sees title and artist only, without scores.
+- **Known weakness of this set:** in 53 of the 61 groups the logged album is not in `nearby`'s top 100; it is added to the list. That gives `nearby` an R@20 of only 3/61 here, and lets any content-aware judge spot an "outsider".
+
+**Placebo control.** Each list also gets one placebo: an album another allowlisted user logged, not by an artist this user rated, and not among the candidates. It is a real listen, but not this user's.
+
+**Protocol.**
+- One user per batch, at most 8 groups per batch.
+- The batch's history drops every album held out in that batch.
+- One fresh subagent per batch returns its top 20, best first.
+
+**Gates.**
+- **Primary (A4's rule):** Claude's R@20 is above `nearby`'s on the same groups, **and** the 90% bootstrap interval of the NDCG@20 difference excludes 0.
+- **Control:** Claude's top-20 hit rate for the logged album minus its hit rate for the placebo has a 90% bootstrap interval that excludes 0.
+- **Reading:**
+  - Primary and control both pass: Claude ranks taste, not just outsiders.
+  - Primary passes and control fails: Claude is mostly spotting outsiders.
+  - Primary fails: C stays an explainer/pairwise idea only.
