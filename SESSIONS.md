@@ -25,6 +25,11 @@ Historical record of shipped features and session notes. Not needed at conversat
   - Breaking slice: prior+cover − prior +0.018 [+0.001, +0.036]. Results in `lab/runs/encoder-probe-2026-11-30.json`.
 - Decision: the cover branch stops (no map block, no image LoRA). Next options are in plan §7: a leak-free text re-embed, audio, or C.
 
+**2026-12-02 (later, same side session) — Taste model A8: MAEST vs RateYourMusic.** Jun: "sure, try that, against rym tags" (relayed from the CS269 session).
+- Pre-registered in plan §15 (c957725). `embed_audio.py maest` re-implements MAEST's custom feature extractor (checked against the original to 4e-7), so no remote code runs. `fetch_clips.py --refetch` downloads clips again for albums already matched.
+- 31/59 audit albums on Deezer. (a) family 0.28 vs artist 0.48 (n 25): fail; (b) RYM primary in top 5 styles 0.67 (n 27); (c) gap +2.6 points: fail. The exploratory parent-genre variant gives (a) 0.32. Plan §16.
+- Clips deleted. The secondary analysis (A7 with MAEST) is held until the RYM part is reported.
+
 **2026-12-02 (same side session) — Taste model A7: audio as a break detector.** Jun's "yes" relayed from the CS269 session.
 - Pre-registered in plan §13 and committed (02cc30e) before fetching. `lab/audio/a7_break_detect.py --prepare` picked up to 5 siblings per artist from the 20k sample (4,975 albums, 1,118 artists); fetched (3,543 ok) and AST-embedded on CPU (~2.7 h). Audit siblings came from a new read-only export, `apps/web/scripts/export-audit-siblings.ts` (anon key).
 - Result: raw AUC 0.576 [0.534, 0.617], norm 0.551 [0.513, 0.586] on 1,515 albums: gate (≥ 0.70, lower bound > 0.60) fails. Top-10% precision 0.30 vs base 0.20. RYM audit: 18 qualify, raw 0.77 [0.48, 1.00], inconclusive. Product rule not run (gated). Plan §14.

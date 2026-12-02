@@ -441,3 +441,25 @@ The CS269 session relayed Jun's approval ("sure, try that, against rym tags"). A
 - With n ≈ 25, a pass means "worth the larger test", not a product decision.
 
 **Secondary (only after (a)–(c) are reported).** Rerun A7 with MAEST on the same 1,515 qualifying albums and siblings, same `breakingGenre` label and same gate (AUC ≥ 0.70, 95% lower bound > 0.60). Two scores: Jensen–Shannon distance between the album's style distribution and the sibling mean (the sigmoid outputs renormalised to sum to 1), and 1 − cosine in the embedding space. The bootstrap is clustered by artist, as in §13.
+
+## 16. A8 result, RYM part (2026-12-02): MAEST hears the style but its family mapping fails both readings
+
+Run as pre-registered in §15 (commit c957725). Results: `lab/runs/a8-maest-rym-2026-12-02.json`; scripts `lab/audio/a8_maest.py`, `lab/audio/a8_family.mts`. MAEST ran on CPU; 31 of the 59 audit albums matched on Deezer (93 clips, deleted).
+
+| reading | n | MAEST | baseline(s) | difference [95% CI] | pre-registered verdict |
+|---|---|---|---|---|---|
+| (a) family = RYM family | 25 | **0.28** [0.14, 0.48] | artist 0.48 [0.30, 0.67]; catalog 0.32 [0.17, 0.52] | vs artist −0.20 [−0.44, +0.04] | **fail** |
+| (b) a RYM primary genre in MAEST's top 5 styles | 27 | **0.67** [0.48, 0.81] | none | top 10: also 0.67 | reported |
+| (c) MAEST family ≠ artist family | 25 | truly breaks 0.69 (9/13); agrees with artist 0.67 (8/12) | CLAP 0.855 vs 0.806 | gap +2.6 points [−35, +40] | **fail** (needs ≥ 20) |
+
+Mapping coverage: 27 of the 58 distinct RYM primary genres in the audit have a same-name Discogs style; 208 of 384 distinct style names map to a family on their own.
+
+**What the per-album rows show.**
+- The styles are often right at tag level. K-Pop albums get `K-pop` and `Pop Rap`, a heavy-metal album `Heavy Metal`, a blues-rock album `Blues Rock`, and a jazz-funk album `Jazz-Funk`, so (b) is 2 in 3.
+- The family step loses this. RYM's lists include broad genres ("Pop"); MAEST's style names, as pre-registered, drop the Discogs parent genre. A K-pop album with `K-pop, Dance-pop, Synth-pop, House` therefore maps to electronic, and one with `K-pop, Contemporary R&B` maps to rnb-soul.
+- One album came out as Comedy/Dialogue (a skit on the preview).
+- **Exploratory, not pre-registered** (`--variant parent`, `lab/runs/a8-maest-rym-parent-2026-12-02.json`): adding each style's Discogs parent genre lifts (a) only to 0.32 (8/25), still below the artist family, and leaves (c) unchanged.
+
+**Reading.** Zero-shot MAEST does not beat "use the artist's family", and it does not separate breaking albums (gap 2.6 points vs the 20 required), so it is not the break trigger §9 needs. Its tag-level hits (0.67) suggest it would be more useful as a *tag proposer*, scored at tag level, than as a family voter through `chooseWorld`. n = 25 is small: (a)'s interval reaches +0.04.
+
+**Secondary (A7 rerun with MAEST on 1,515 albums).** Not started; this RYM part is reported first, as agreed.

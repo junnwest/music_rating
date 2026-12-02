@@ -38,6 +38,7 @@ Needs Python with torch, transformers, numpy, Pillow and requests. **GPU note:**
 4. `python -I lab/audio/map_agreement.py --user zero`: needs `apps/web/scripts/export-taste-map-albums.ts --user=zero`.
 5. `python -I lab/audio/a4_rerank.py --prepare`, then fetch + embed with `--subset audio-subset-a4`, then `python -I lab/audio/a4_rerank.py`: needs `eval-ranker.ts --dump`.
 6. `python -I lab/audio/a7_break_detect.py --prepare` (and `--prepare-audit` after `apps/web/scripts/export-audit-siblings.ts`), then fetch + embed with `--subset audio-subset-sib` / `audio-subset-audit`, then `python -I lab/audio/a7_break_detect.py`: A7, audio distance to sibling albums as a break detector (plan §13–§14).
+7. `python -I lab/audio/fetch_clips.py --subset audio-subset-maestaudit --refetch`, `embed_audio.py maest --subset audio-subset-maestaudit`, `python -I lab/audio/a8_maest.py --tops`, then from `../cs269-certified-labeling` `npx tsx ../music_rating/lab/audio/a8_family.mts`, then `python -I lab/audio/a8_maest.py`: A8, MAEST styles vs RateYourMusic (plan §15–§16).
 
 `THREADS=n` caps torch threads per embedder. The scripts reconfigure stdout to UTF-8 themselves (`-I` ignores `PYTHONIOENCODING`).
 

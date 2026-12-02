@@ -85,10 +85,15 @@ def find_album(artist: str, title: str):
     return None
 
 
+REFETCH = False  # --refetch: download clips again for albums already matched "ok" (clips were deleted)
+
+
 def one(q: dict) -> str:
     out = IDX / f"{q['id']}.json"
     if out.exists():
-        return json.loads(out.read_text(encoding="utf-8"))["status"]
+        st = json.loads(out.read_text(encoding="utf-8"))["status"]
+        if not (REFETCH and st == "ok" and not any(CLIPS.glob(f"{q['id']}_*.mp3"))):
+            return st
     rec = {"id": q["id"], "status": "no match", "clips": 0}
     al = find_album(q["artist"], q["title"])
     if al:
@@ -115,7 +120,10 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--seed", type=int, default=5)
     ap.add_argument("--subset", default="audio-subset", help="lab/data/<name>.json; built here only for the default name")
+    ap.add_argument("--refetch", action="store_true", help="re-download clips of albums matched before (match rules unchanged)")
     args = ap.parse_args()
+    global REFETCH
+    REFETCH = args.refetch
     IDX.mkdir(parents=True, exist_ok=True)
     CLIPS.mkdir(parents=True, exist_ok=True)
 

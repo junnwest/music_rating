@@ -7,6 +7,9 @@ docs/TASTE_MODEL_PLAN.md §8 branches:
   desc   A5  hand-made descriptors (torchaudio): RMS, spectral centroid/bandwidth/
              rolloff/flatness, ZCR, 20 MFCC mean+sd, onset-autocorrelation tempo (50-d)
   clapmusic A3  laion/larger_clap_music: run from the pinned venv (see lab/README.md)
+  maest  A8  mtg-upf/discogs-maest-30s-pw-129e: sigmoid over 400 Discogs styles + 768-d pooled
+             embedding (1168-d, probs first), 16 kHz, whole 30 s preview. The model's custom
+             feature extractor is re-implemented here (no trust_remote_code).
 
 Album vector = mean over its clips. Output (gitignored):
   lab/data/audio-<name>.f32 (N x d, audio-subset.json order) + audio-<name>.mask
@@ -27,7 +30,8 @@ import torch
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 CLIPS = DATA / "clips"
-RATE = {"clap": 48000, "clapmusic": 48000, "ast": 16000, "desc": 22050}
+RATE = {"clap": 48000, "clapmusic": 48000, "ast": 16000, "desc": 22050, "maest": 16000}
+MAEST_ID = "mtg-upf/discogs-maest-30s-pw-129e"
 
 
 def pick_device() -> str:
@@ -75,6 +79,27 @@ def make_embedder(name: str, dev: str):
             x = fe(w[s0 : s0 + seg], sampling_rate=16000, return_tensors="pt").to(dev)
             v = model(**x).pooler_output[0].cpu().numpy()
             return v / (np.linalg.norm(v) + 1e-9)
+        return f
+    if name == "maest":
+        from transformers import ASTForAudioClassification
+        from transformers.audio_utils import mel_filter_bank, spectrogram, window_function
+
+        model = ASTForAudioClassification.from_pretrained(MAEST_ID).to(dev).eval()
+        win = window_function(512, "hann")
+        fb = mel_filter_bank(num_frequency_bins=257, num_mel_filters=96, min_frequency=0, max_frequency=8000,
+                             sampling_rate=16000, norm="slaney", mel_scale="slaney")
+
+        def f(w):
+            # = feature_extraction_maest.py: logC mel, pad/truncate to 1876 frames, Discogs20 mean/std
+            m = spectrogram(w.astype(np.float32), window=win, frame_length=512, hop_length=256, power=2,
+                            mel_filters=fb, min_value=1e-30, mel_floor=1e-30, pad_mode="constant").T
+            m = np.log10(1 + m * 10000)[:1876]
+            if len(m) < 1876:
+                m = np.pad(m, ((0, 1876 - len(m)), (0, 0)))
+            x = torch.tensor((m - 2.06755686098554) / (1.268292820667291 * 2), dtype=torch.float32)[None].to(dev)
+            emb = model.audio_spectrogram_transformer(input_values=x).pooler_output
+            prob = torch.sigmoid(model.classifier(emb))[0]
+            return np.concatenate([prob.cpu().numpy(), emb[0].cpu().numpy()])
         return f
     if name == "desc":
         import torchaudio

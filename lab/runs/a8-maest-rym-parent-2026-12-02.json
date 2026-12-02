@@ -1,0 +1,310 @@
+{
+ "model": "mtg-upf/discogs-maest-30s-pw-129e",
+ "topForFamily": 5,
+ "a_family": {
+  "n": 25,
+  "rymFamilyAlbums": 39,
+  "maestNoFamily": 0,
+  "maest": {
+   "k": 8,
+   "n": 25,
+   "rate": 0.32,
+   "ci95": [
+    0.172,
+    0.516
+   ]
+  },
+  "artistBaseline": {
+   "k": 12,
+   "n": 25,
+   "rate": 0.48,
+   "ci95": [
+    0.3,
+    0.665
+   ]
+  },
+  "catalogBaseline": {
+   "k": 8,
+   "n": 25,
+   "rate": 0.32,
+   "ci95": [
+    0.172,
+    0.516
+   ]
+  },
+  "maestMinusArtist": -0.15999999999999998,
+  "maestMinusArtist_ci95": [
+   -0.44,
+   0.12
+  ],
+  "maestMinusCatalog": 0.0,
+  "maestMinusCatalog_ci95": [
+   -0.24,
+   0.24
+  ],
+  "pass": false,
+  "clear": false
+ },
+ "b_tags": {
+  "n": 27,
+  "top5": {
+   "k": 18,
+   "n": 27,
+   "rate": 0.6666666666666666,
+   "ci95": [
+    0.478,
+    0.814
+   ]
+  },
+  "top10": {
+   "k": 18,
+   "n": 27,
+   "rate": 0.6666666666666666,
+   "ci95": [
+    0.478,
+    0.814
+   ]
+  },
+  "distinctRymPrimary": 58,
+  "withDiscogsName": 27,
+  "withDiscogsNameList": [
+   "Alternative Rock",
+   "Art Rock",
+   "Avant-Garde Jazz",
+   "Blues Rock",
+   "Chanson",
+   "City Pop",
+   "Coldwave",
+   "Contemporary R&B",
+   "Country Rock",
+   "Dance-Pop",
+   "Experimental",
+   "Hardcore Hip Hop",
+   "Heavy Metal",
+   "Indie Pop",
+   "J-Pop",
+   "Jazz-Funk",
+   "K-Pop",
+   "Kayōkyoku",
+   "Lounge",
+   "Neo-Soul",
+   "New Wave",
+   "Pop Rap",
+   "Pop Rock",
+   "Post-Rock",
+   "Power Pop",
+   "Rhythm & Blues",
+   "Trap"
+  ],
+  "stylesWithFamilyAlone": 208
+ },
+ "c_break": {
+  "n": 25,
+  "trulyBreaks": {
+   "k": 9,
+   "n": 13,
+   "rate": 0.6923076923076923,
+   "ci95": [
+    0.424,
+    0.873
+   ]
+  },
+  "agreesWithArtist": {
+   "k": 8,
+   "n": 12,
+   "rate": 0.6666666666666666,
+   "ci95": [
+    0.391,
+    0.862
+   ]
+  },
+  "gap": 0.02564102564102566,
+  "gap_ci95": [
+   -0.346,
+   0.4
+  ],
+  "clapCs269": {
+   "trulyBreaks": 0.855,
+   "agrees": 0.806
+  },
+  "pass": false
+ },
+ "rows": [
+  {
+   "n": 1,
+   "rym": "pop",
+   "maest": "folk",
+   "artist": "latin",
+   "catalog": "rock"
+  },
+  {
+   "n": 2,
+   "rym": "pop",
+   "maest": "rnb-soul",
+   "artist": "pop",
+   "catalog": "hip-hop"
+  },
+  {
+   "n": 7,
+   "rym": "pop",
+   "maest": "electronic",
+   "artist": "pop",
+   "catalog": "rnb-soul"
+  },
+  {
+   "n": 8,
+   "rym": "metal",
+   "maest": "rock",
+   "artist": "rock",
+   "catalog": "metal"
+  },
+  {
+   "n": 13,
+   "rym": "hip-hop",
+   "maest": "non-music",
+   "artist": "hip-hop",
+   "catalog": "rnb-soul"
+  },
+  {
+   "n": 16,
+   "rym": "pop",
+   "maest": "electronic",
+   "artist": "pop",
+   "catalog": "rnb-soul"
+  },
+  {
+   "n": 22,
+   "rym": "rock",
+   "maest": "blues",
+   "artist": "rock",
+   "catalog": "blues"
+  },
+  {
+   "n": 24,
+   "rym": "pop",
+   "maest": "rock",
+   "artist": "pop",
+   "catalog": "rock"
+  },
+  {
+   "n": 26,
+   "rym": "pop",
+   "maest": "hip-hop",
+   "artist": "pop",
+   "catalog": "electronic"
+  },
+  {
+   "n": 28,
+   "rym": "hip-hop",
+   "maest": "hip-hop",
+   "artist": "hip-hop",
+   "catalog": "electronic"
+  },
+  {
+   "n": 30,
+   "rym": "rnb-soul",
+   "maest": "jazz",
+   "artist": "jazz",
+   "catalog": "rnb-soul"
+  },
+  {
+   "n": 31,
+   "rym": "pop",
+   "maest": "rock",
+   "artist": "metal",
+   "catalog": "electronic"
+  },
+  {
+   "n": 35,
+   "rym": "folk",
+   "maest": "folk",
+   "artist": "folk",
+   "catalog": "country"
+  },
+  {
+   "n": 36,
+   "rym": "pop",
+   "maest": "rock",
+   "artist": "rock",
+   "catalog": "pop"
+  },
+  {
+   "n": 37,
+   "rym": "pop",
+   "maest": "pop",
+   "artist": "pop",
+   "catalog": "jazz"
+  },
+  {
+   "n": 39,
+   "rym": "pop",
+   "maest": "electronic",
+   "artist": "electronic",
+   "catalog": "pop"
+  },
+  {
+   "n": 41,
+   "rym": "folk",
+   "maest": "rock",
+   "artist": "rnb-soul",
+   "catalog": "rock"
+  },
+  {
+   "n": 45,
+   "rym": "jazz",
+   "maest": "jazz",
+   "artist": "jazz",
+   "catalog": "classical"
+  },
+  {
+   "n": 46,
+   "rym": "hip-hop",
+   "maest": "hip-hop",
+   "artist": "pop",
+   "catalog": "hip-hop"
+  },
+  {
+   "n": 49,
+   "rym": "experimental",
+   "maest": "electronic",
+   "artist": "rock",
+   "catalog": "pop"
+  },
+  {
+   "n": 52,
+   "rym": "rock",
+   "maest": "rock",
+   "artist": "electronic",
+   "catalog": "rock"
+  },
+  {
+   "n": 55,
+   "rym": "rnb-soul",
+   "maest": "rnb-soul",
+   "artist": "pop",
+   "catalog": "hip-hop"
+  },
+  {
+   "n": 58,
+   "rym": "metal",
+   "maest": "metal",
+   "artist": "rock",
+   "catalog": "metal"
+  },
+  {
+   "n": 59,
+   "rym": "pop",
+   "maest": "folk",
+   "artist": "rock",
+   "catalog": "pop"
+  },
+  {
+   "n": 60,
+   "rym": "pop",
+   "maest": "rock",
+   "artist": "pop",
+   "catalog": "rock"
+  }
+ ],
+ "variant": "parent"
+}
