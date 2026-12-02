@@ -16,15 +16,19 @@
  *
  *   npx tsx --env-file=.env.local scripts/audit-junk-rgs.ts --promo-from=scripts/data/unofficial-rgs-applied-2.json
  *   npx tsx --env-file=.env.local scripts/audit-junk-rgs.ts --apply-from=scripts/data/junk-rgs-report.jsonl
+ *
+ * --rejudge-from=<report>: re-run only the streaming check for "not on Apple or Deezer" verdicts and
+ * append the new verdict (the latest line per group wins). Used after the check was strengthened.
  */
 import * as fs from 'node:fs';
 import { getDB } from './itunes-ingest-core';
 import { browseReleaseGroupEditions, MbUnavailableError } from './mb-client';
-import { judgeJunk, hasNoUserData, isPromoOnly, isNoLabel, type JunkKind } from './junk-rule';
+import { judgeJunk, hasNoUserData, isPromoOnly, isNoLabel, onStreaming, streamingArtist, type JunkKind } from './junk-rule';
 
 const arg = (f: string) => process.argv.find(a => a.startsWith(`${f}=`))?.split('=').slice(1).join('=');
 const OUT = arg('--out') ?? 'scripts/data/junk-rgs-report.jsonl';
 const APPLY_FROM = arg('--apply-from');
+const REJUDGE_FROM = arg('--rejudge-from');
 const LIMIT = Number(arg('--limit') ?? Infinity);
 const db = getDB();
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -111,4 +115,24 @@ async function apply(file: string) {
   console.log(`[junk] done: DELETED ${deleted}, kept ${kept}, backup ${backup}`);
 }
 
-(APPLY_FROM ? apply(APPLY_FROM) : report()).then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });
+async function rejudge(file: string) {
+  const latest = new Map(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as Verdict).map(v => [v.rgId, v]));
+  const todo = [...latest.values()].filter(v => v.remove && /not on Apple or Deezer/.test(v.reason)).slice(0, LIMIT);
+  console.log(`[junk] re-judging ${todo.length} off-streaming verdict(s)`);
+  let flipped = 0, n = 0;
+  for (const v of todo) {
+    n++;
+    // The first pass already ran Apple search on the main + native name; only a romanized alias is new.
+    const sa = await streamingArtist(db, v.artistId);
+    const alias = /\p{Script=Latin}/u.test(sa.names[0] ?? '') ? null : sa.names.slice(2).find(x => /^[\p{Script=Latin}\d\s\p{P}]+$/u.test(x));
+    if (await onStreaming(v.title, sa, { appleNames: alias ? [alias] : [] })) {
+      flipped++;
+      fs.appendFileSync(file, JSON.stringify({ ...v, remove: false, reason: 'on streaming', at: new Date().toISOString() }) + '\n');
+      console.log(`  + kept "${v.title}" (${v.artist}): found on streaming`);
+    }
+    if (n % 25 === 0) console.log(`  ${n}/${todo.length} flipped ${flipped}`);
+  }
+  console.log(`[junk] re-judge done: ${flipped} of ${todo.length} now kept (on streaming)`);
+}
+
+(APPLY_FROM ? apply(APPLY_FROM) : REJUDGE_FROM ? rejudge(REJUDGE_FROM) : report()).then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });
