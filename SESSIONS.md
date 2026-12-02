@@ -25,6 +25,12 @@ Historical record of shipped features and session notes. Not needed at conversat
   - Breaking slice: prior+cover − prior +0.018 [+0.001, +0.036]. Results in `lab/runs/encoder-probe-2026-11-30.json`.
 - Decision: the cover branch stops (no map block, no image LoRA). Next options are in plan §7: a leak-free text re-embed, audio, or C.
 
+**2026-12-01 (later still, same side session) — Taste model C2.** Jun: "Yes, run C2".
+- Pre-registered in plan §11 and committed (a0f0d78) before any run. Then `lab/rerank/listwise.py --export` built 9 blind batches: 61 cross-artist groups of the 3 allowlisted users; `nearby` top 100 + the logged album + a placebo (another allowlisted user's logged album).
+- 9 fresh subagents, 61/61 answered, 657,004 tokens.
+- R@20 0.869 vs `nearby` 0.049 (primary pass), but placebo R@20 0.836, difference [−0.049, +0.115] (control fail). Head-to-head against the placebo 0.59 (exploratory).
+- One agent reported spotting the question-only albums. Takeaway: injected-positive protocols cannot evaluate a content-aware judge. C is parked as a ranker; the explainer idea remains.
+
 **2026-12-01 (later, same side session) — Taste model C run with Claude Code subagents.** Jun: "just run it with agents and monitor token".
 - `lab/rerank/pairwise.py` gained `--export-batches DIR` and `--score DIR`. The export writes blind batches of ≤ 10 questions, one user each, with every held-out album in the batch removed from that batch's history so answers can't leak between questions. The key goes to `key.json`.
 - 16 fresh subagents (Opus 5.5), one per batch; 150/150 answered; 954,254 subagent tokens.

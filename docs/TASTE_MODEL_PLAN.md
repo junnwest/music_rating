@@ -332,3 +332,24 @@ Jun: "Yes, run C2". Script: `lab/rerank/listwise.py`. It runs through Claude Cod
   - Primary and control both pass: Claude ranks taste, not just outsiders.
   - Primary passes and control fails: Claude is mostly spotting outsiders.
   - Primary fails: C stays an explainer/pairwise idea only.
+
+## 12. C2 result (2026-12-01): passes the primary gate, fails the control, so it is mostly spotting outsiders
+
+Raw numbers: `lab/runs/rerank-listwise-agents-2026-12-01.json`. 9 fresh subagents (Opus 5.5) answered all 61 groups, using **657,004 subagent tokens** (about 73k per agent; batches held about 10k tokens of content each).
+
+| Measure (61 cross-artist groups) | Claude | `nearby` |
+|---|---|---|
+| R@20 for the logged album | **0.869** | 0.049 |
+| NDCG@20 | 0.621 | 0.020; difference [+0.528, +0.672] |
+| R@20 for the **placebo** (another allowlisted user's logged album) | 0.836 | — |
+| logged − placebo hit rate, 90% interval | [−0.049, +0.115] | — |
+
+- **Primary gate: pass. Control: fail.** By the reading pre-registered in §11, Claude is mostly spotting outsiders, not ranking taste. Both injected albums, the real one and the placebo, land in its top 20 about 85% of the time.
+- **Why:** the 100 pool candidates are nearly the same list in every question of a user's batch, so an album that appears in only one question stands out. One agent said so in its report: it ranked the question-only albums first. Within one list, an injected album also tends to look unlike the pool.
+- **Exploratory (not a gate):** within the top 20, Claude put the logged album above the placebo in 34 of 61 groups (4 ties), 0.59 head-to-head. That is close to what the pairwise C run found against weaker decoys, and on 61 groups it is not distinguishable from 0.5.
+- **What it does not say:** whether Claude would reorder `nearby`'s *real* top 20 better. This dump can't test that, because the logged album is in `nearby`'s top 20 in only 3 of the 61 groups.
+
+**Implication for the C line.**
+1. The sampled-candidate protocol (inject the positive into a fixed pool) cannot evaluate a content-aware judge. The §10 pairwise figure (0.732) may carry part of the same effect, because its negatives are pool albums too.
+2. A fair test needs negatives that are drawn like the positive: for example, other users' logged albums matched on popularity, which is what the placebo did. Against those, Claude is at about 0.59.
+3. **Recommendation:** C stays parked as a ranker. If it comes back, it should be as the explainer from §3 ("why this album"), judged by Jun, not by a recall metric.

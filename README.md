@@ -55,6 +55,8 @@ Features shipped as of 2026-06-08: Daily Question, preferred streaming platform,
 
 ### ► START HERE — next session checklist
 
+> **2026-12-01 (later still) — Taste model C2 (Claude reranks the top 20, through subagents): primary gate passes (R@20 0.869 vs `nearby` 0.049) but the pre-registered placebo control fails (an unrelated logged album also makes the top 20 0.836 of the time). So Claude mostly spots albums inserted into the shared pool, not taste. C stays parked as a ranker.** 657k subagent tokens. Head-to-head against the placebo: 0.59. The §10 pairwise 0.732 may share this effect. Details: [`docs/TASTE_MODEL_PLAN.md`](docs/TASTE_MODEL_PLAN.md) §11 (pre-registration, commit a0f0d78) and §12.
+
 > **2026-12-01 (later) — Taste model C run through Claude Code subagents (no API key needed): on cross-artist held-out pairs Claude picks the album the listener logged 0.732 [0.625, 0.821] of the time vs 0.589 for design A's learned head (chance 0.5).** Exploratory (no pre-registered gate), n = 56 from 3 allowlisted users, and pairwise is not ranking. Details and caveats: [`docs/TASTE_MODEL_PLAN.md`](docs/TASTE_MODEL_PLAN.md) §10.
 > - **Tokens:** 954k subagent tokens for 150 questions (16 fresh agents, ~59.6k each, almost all fixed agent context).
 > - **How:** `lab/rerank/pairwise.py --export-batches DIR`, then one subagent per batch writes `DIR/answers-<k>.json`, then `--score DIR`.

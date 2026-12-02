@@ -45,3 +45,5 @@ Needs Python with torch, transformers, numpy, Pillow and requests. **GPU note:**
 `python -I lab/rerank/pairwise.py` (dry run: baselines + cost), then `--run` with an Anthropic credential (`ANTHROPIC_API_KEY` or `ant auth login`; needs `pip install anthropic`). It defaults to the 3 allowlisted users; `--users all` sends other users' rating histories to the API, so only use it once that's agreed. Inputs come from `eval-ranker.ts --dump`.
 
 Without an API key: `--export-batches DIR` writes blind batch files and a key. Give each batch to its own fresh Claude Code subagent; a shared agent would see other batches' held-out albums. Each agent writes `DIR/answers-<k>.json` as `{"qid": ["A", 0.7]}`. Then run `--score DIR --tokens N`. Result from 2026-12-01: plan §10.
+
+`python -I lab/rerank/listwise.py --export DIR`, then one fresh subagent per batch, then `--score DIR --tokens N`: C2, a listwise top-20 rerank with a placebo control (plan §11–§12).
