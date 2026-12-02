@@ -25,6 +25,11 @@ Historical record of shipped features and session notes. Not needed at conversat
   - Breaking slice: prior+cover − prior +0.018 [+0.001, +0.036]. Results in `lab/runs/encoder-probe-2026-11-30.json`.
 - Decision: the cover branch stops (no map block, no image LoRA). Next options are in plan §7: a leak-free text re-embed, audio, or C.
 
+**2026-12-02 (same side session) — Taste model A7: audio as a break detector.** Jun's "yes" relayed from the CS269 session.
+- Pre-registered in plan §13 and committed (02cc30e) before fetching. `lab/audio/a7_break_detect.py --prepare` picked up to 5 siblings per artist from the 20k sample (4,975 albums, 1,118 artists); fetched (3,543 ok) and AST-embedded on CPU (~2.7 h). Audit siblings came from a new read-only export, `apps/web/scripts/export-audit-siblings.ts` (anon key).
+- Result: raw AUC 0.576 [0.534, 0.617], norm 0.551 [0.513, 0.586] on 1,515 albums: gate (≥ 0.70, lower bound > 0.60) fails. Top-10% precision 0.30 vs base 0.20. RYM audit: 18 qualify, raw 0.77 [0.48, 1.00], inconclusive. Product rule not run (gated). Plan §14.
+- Clips deleted (`embed_audio.py --cleanup`, 10,333 files); vectors kept, gitignored.
+
 **2026-12-01 (later still, same side session) — Taste model C2.** Jun: "Yes, run C2".
 - Pre-registered in plan §11 and committed (a0f0d78) before any run. Then `lab/rerank/listwise.py --export` built 9 blind batches: 61 cross-artist groups of the 3 allowlisted users; `nearby` top 100 + the logged album + a placebo (another allowlisted user's logged album).
 - 9 fresh subagents, 61/61 answered, 657,004 tokens.

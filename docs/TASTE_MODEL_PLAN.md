@@ -387,3 +387,31 @@ The CS269 session relayed Jun's approval ("yes"). This is the gate §9 asks for:
 **If the gate passes:**
 - Product rule: use the raw prior, except for albums whose score is above the top-10% threshold, which get the prior+AST probe.
 - Measure it in LRAP on all probe-test albums, against the raw prior.
+
+## 14. A7 result (2026-12-02): fails the gate; audio distance from the artist's other albums barely detects a break
+
+Run exactly as pre-registered in §13 (commit 02cc30e). Results in `lab/runs/a7-break-detect-2026-12-02.json`; script `lab/audio/a7_break_detect.py`.
+
+**Coverage.**
+- Siblings: 4,975 albums fetched for 1,118 artists; 3,543 matched on Deezer, 3,501 embedded with AST.
+- Qualifying (≥ 2 siblings with audio): **1,515** of the 1,662 subset albums, from 982 artists; 299 breaking (base rate 0.197).
+
+**Main set (gate).**
+
+| score | AUC | 95% CI (artist bootstrap) | precision at top 10% | recall at top 10% | pass |
+|---|---|---|---|---|---|
+| raw | **0.576** | [0.534, 0.617] | 0.303 (base 0.197) | 0.154 | no |
+| norm | 0.551 | [0.513, 0.586] | 0.204 | 0.104 | no |
+
+Neither reaches AUC 0.70, and neither 95% interval reaches 0.60 even at its top. **Gate fails.** Raw is above chance (lower bound 0.53), but flagging the top 10% gives only 30% precision. That is below the catalog-tag flag's 44% RYM confirmation from CS269, which is not a fair comparison (different reference standard), but it shows the audio score is no better a trigger. Normalising by the artist's own spread made it worse.
+
+**Independent check (CS269 RYM audit, reported only).**
+- 39 audit albums have a RYM family; **18 qualify** (album and ≥ 2 siblings with Deezer audio); 9 truly break.
+- raw AUC 0.765, 95% [0.475, 1.000]; norm 0.358, 95% [0.089, 0.650].
+- n = 18 is too small to separate either from chance, and the two scores disagree in direction, so this neither rescues nor contradicts the main result.
+
+**Product rule.** Not measured: the pre-registration runs it only if the gate passes.
+
+**Takeaway.** AST helps *place* an album once we know it breaks (§9: +0.068 LRAP on breaking albums), but cannot tell us *which* albums break. Distance from the sibling mean mixes genuine genre breaks with ordinary within-artist variation (live albums, remasters, side projects, production changes). The §9 bottom line ("AST-backed tag proposals behind a confidence gate") still needs a trigger; audio distance is not it. Remaining options: trigger on catalog-tag disagreement with the artist (44% confirmed) and use AST only to rank the proposed tags, or drop the gate idea.
+
+Clips deleted after embedding; only vectors kept (gitignored).
