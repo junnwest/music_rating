@@ -56,7 +56,16 @@ export async function rateLimit(
   if (!limiter) return null; // Upstash not configured — skip
 
   const ip = getClientIp(req);
-  const { success, limit, remaining, reset } = await limiter.limit(ip);
+  let result: Awaited<ReturnType<Ratelimit['limit']>>;
+  try {
+    result = await limiter.limit(ip);
+  } catch (err) {
+    // Fail open: a Redis outage (e.g. Upstash quota exhausted) must not take
+    // every API route down with it. Losing rate limiting briefly beats a 500.
+    console.error('[rateLimit] limiter error — skipping limit:', err);
+    return null;
+  }
+  const { success, limit, remaining, reset } = result;
 
   if (!success) {
     return NextResponse.json(

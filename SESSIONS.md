@@ -4,6 +4,13 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-04 (Mac) — API outage: Upstash Redis free-tier quota exhausted.**
+- **Symptom:** web home feed and Charts showed "지금은 불러올 수 없어요 — 서버가 혼잡할 수 있습니다." Site and Supabase were healthy. Every Redis-backed API route (`/api/feed/home`, `/api/feed`, `/api/charts/summary`, `/api/charts/songs`, …) returned 500 with an empty body.
+- **Cause:** Upstash returned `ERR max requests limit exceeded. Limit: 500000, Usage: 500000`. `lib/cache.ts` already catches Redis errors, but `rateLimit()` in `lib/rateLimit.ts` awaited `limiter.limit()` unguarded, so the throw became a 500 on all ~40 routes that rate-limit.
+- **Fix:** `rateLimit()` now fails open: on a limiter error it logs and lets the request through. While Redis is out, routes run uncached against Supabase.
+- **Cutting Redis use:** `scripts/spotify-client.ts` read the shared Spotify breaker key from Redis before *every* script-side Spotify request (one command per call; a 24/7 pipeline at ~1 call/s ≈ 86K/day). `spotifyCircuitRemainingMs()` in `scripts/spotify-circuit.ts` now memoises the read for 30 s, reuses one Redis client, and fails open on Redis errors (it was documented as non-throwing but wasn't, so pipeline Spotify calls would also have been failing). `recordSpotify429` updates the local copy immediately.
+- **Likely, not confirmed:** the pipeline burned the 500K. It was restarted 12-01 ~05:25 (scheduled task) after being down since 11-16, and the quota was gone by 12-04. Confirm on the Upstash usage graph.
+- **Checked:** `tsc` clean; smoke-tested the breaker read against the exhausted Redis (one failed read logged, then cached, returns 0).
 **2026-11-30 (Windows, side session) — Taste model plan (`docs/TASTE_MODEL_PLAN.md`). Plan only, no code.** Jun asked for a practical ML project on the taste map (LoRA / diffusion / flow-matching / NLP as candidates).
 - Read `lib/tasteMap` (features, metric, nearby, place), `lib/taste` (embeddings, albumVector, artistPrior, recommendations), the build scripts and TASTE_MAP_PLAN / RESONANCE_PLAN.
 - Read-only prod inventory with the anon key (lower bound; private ratings and taste-map tables are hidden): 308 ratings / 18 raters / max 65 per user, 32 review texts, 0 pairwise, 249 rated albums (33 with ≥2 raters). Catalog: 840,054 release groups, 472,012 tagged, 394,325 jina, 726,975 covers, 232 similar-artist rows.
