@@ -607,8 +607,9 @@ export async function writeJointCredits(db: DB, groupId: string, primaryArtistId
 
    Returns the one existing group of this artist (any source) that is the same record, or null:
    compatible date, same track count, durations agreeing both ways, no edition word on one side only,
-   not a compilation, and a UNIQUE hit. Missing > wrong: anything else means "insert as before". */
-async function findDurationTwin(
+   not a compilation, and a UNIQUE hit. Missing > wrong: anything else means "insert as before".
+   Exported for deezer-gapfill.ts, which runs it BEFORE inserting (selfId = a uuid matching nothing). */
+export async function findDurationTwin(
   db: DB, artistId: string, selfId: string, title: string, type: string, date: string | null,
   durations: (number | null)[], trackTitles: string[],
 ): Promise<{ id: string; title: string } | null> {

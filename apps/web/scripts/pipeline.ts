@@ -60,6 +60,7 @@ import { reconcileItunesMb } from './reconcile-itunes-mb';
 import { discoverArea } from './discover-mb-area';
 import { discoverNewReleases } from './discover-mb-newreleases';
 import { scoreBatch, scoreArtist, saveScore, RESCORE_DAYS } from './coverage';
+import { fillDeezerGaps } from './deezer-gapfill';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -265,6 +266,10 @@ const GAPS              = process.env.GAPS !== '0';
 const GAPS_BATCH        = envInt('GAPS_BATCH', 5);
 const GAPS_MIN_SCORE    = envInt('GAPS_MIN_SCORE', 3);  // one missing album/EP, or three singles
 const GAPS_POLL_MS      = envInt('GAPS_POLL_MS', 300_000);
+// Then Deezer for what Apple couldn't fill (deezer-gapfill.ts). GAPS_DEEZER=0 off. Per-pass cap: each
+// release costs one Deezer request per track (ISRCs), and the rest is picked up after the retry window.
+const GAPS_DEEZER       = process.env.GAPS_DEEZER !== '0';
+const GAPS_DEEZER_MAX   = envInt('GAPS_DEEZER_MAX', 25);
 
 // ── NEWRELEASES lane (MB date-window sweep) — how the WHOLE catalog stays current ──
 // FRESHNESS alone can't do this: ~3 MB requests per artist × 67.5k artists ≈ 2.3 days of solid MB
@@ -1201,8 +1206,18 @@ async function gapsLoop(db: DB) {
           result = abort ? `apple: ${abort.slice(0, 120)}` : `apple +${ing}`;
           filled += ing;
         } catch (e) { result = `error: ${(e as Error).message.slice(0, 120)}`; }
-        const row = await scoreArtist(db, t.artist_id); // re-measure, so the gap left shows in artist_coverage
+        let row = await scoreArtist(db, t.artist_id); // re-measure, so the gap left shows in artist_coverage
         await saveScore(db, row);
+        // What Apple couldn't fill (it refuses artists with <2 shared titles: Perry, 1 held release),
+        // fill from the Deezer page coverage.ts already proved, behind title/ISRC/duration duplicate checks.
+        if (GAPS_DEEZER && row.status === 'scored' && (row.gap_score ?? 0) >= GAPS_MIN_SCORE) {
+          try {
+            const dz = await fillDeezerGaps(db, t.artist_id, { write: true, max: GAPS_DEEZER_MAX });
+            result += ` · deezer +${dz.added}${Object.keys(dz.skipped).length ? ` (skipped ${Object.values(dz.skipped).reduce((x, y) => x + y, 0)})` : ''}`;
+            filled += dz.added;
+            if (dz.added) { row = await scoreArtist(db, t.artist_id); await saveScore(db, row); }
+          } catch (e) { result += ` · deezer error: ${(e as Error).message.slice(0, 80)}`; }
+        }
         await db.from('artist_coverage').update({ backfill_at: now(), backfill_result: result }).eq('artist_id', t.artist_id);
         tried++;
         console.log(`  [gaps] ${a.name}: gap ${t.gap_score} → ${row.gap_score ?? '?'} (${result})`);

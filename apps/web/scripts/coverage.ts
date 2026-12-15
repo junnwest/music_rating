@@ -39,7 +39,7 @@ export const RESCORE_DAYS = 30;
 export interface CoverageRow {
   artist_id: string; status: 'scored' | 'unproven' | 'unresolved' | 'no-base'; deezer_artist_id: number | null;
   streaming_count: number | null; held_count: number | null; missing_count: number | null; missing_singles: number | null;
-  gap_score: number | null; missing: { title: string; date: string | null; type: string }[] | null; checked_at: string;
+  gap_score: number | null; missing: { id: number; title: string; date: string | null; type: string }[] | null; checked_at: string;
   korean: boolean;
 }
 
@@ -124,7 +124,7 @@ export async function scoreArtist(db: DB, artistId: string): Promise<CoverageRow
   return {
     ...base, status: 'scored', deezer_artist_id: proven.id, streaming_count: counted.length,
     missing_count: albums, missing_singles: singles, gap_score: albums * 3 + singles,
-    missing: missing.slice(0, 60).map(x => ({ title: x.title, date: x.releaseDate, type: x.recordType })),
+    missing: missing.slice(0, 60).map(x => ({ id: x.id, title: x.title, date: x.releaseDate, type: x.recordType })), // id: deezer-gapfill fetches these
   };
 }
 
