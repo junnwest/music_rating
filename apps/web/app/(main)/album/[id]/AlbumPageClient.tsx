@@ -659,6 +659,7 @@ export default function AlbumPageClient({ initial }: { initial: AlbumInitial | n
             first; yours pinned first */}
         <CommentsSection
           parentId={releaseGroupId}
+          initialRows={initial?.ratings ?? null}
           mine={
             userId && userScore != null
               ? {

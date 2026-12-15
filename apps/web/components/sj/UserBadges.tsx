@@ -17,16 +17,9 @@ import { useLanguage } from '../../lib/i18n';
 
 export type FeaturedBadge = 'verified' | 'founding' | 'quest';
 
-/** The profile columns the badges read. Every field optional so partial selects still type. */
-export interface BadgeFields {
-  is_verified?: boolean | null;
-  founding_number?: number | null;
-  badge_color?: string | null;
-  featured_badge?: string | null;
-}
-
-/** Comma-separated, for appending to a profiles select / embed. */
-export const BADGE_COLUMNS = 'is_verified,founding_number,badge_color,featured_badge';
+// Moved to lib/sj/badges.ts so server code can use them; re-exported for existing imports.
+import { BADGE_COLUMNS, type BadgeFields } from '../../lib/sj/badges';
+export { BADGE_COLUMNS, type BadgeFields };
 
 /** Quest badge colors (iOS QuestBadgeColor). */
 const QUEST_COLORS: Record<string, string> = {

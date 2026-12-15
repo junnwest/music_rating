@@ -16,6 +16,8 @@
 import type { ReleaseGroupCreditRPC } from '../db/types';
 import type { SJRelease } from './data';
 import type { TrackEntry, TrackStats } from './tracks';
+import { ALBUM_RATINGS_PAGE, toCommentRow, type CommentRow } from './albumRatings';
+import { BADGE_COLUMNS, type BadgeFields } from './badges';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -69,6 +71,12 @@ export interface AlbumInitial {
   trackStats: Record<string, TrackStats>;
   /** Every community score (get_album_community_scores, private accounts included). */
   scores: number[];
+  /**
+   * First page of the Ratings list (get_album_ratings, 'top') as a signed-out visitor sees it:
+   * public accounts only. In the HTML so search engines see the reviews, the only text on the
+   * page no other site has. null = the fetch failed; the list then loads in the browser as before.
+   */
+  ratings: CommentRow[] | null;
 }
 
 export interface CommunityStats {
@@ -141,19 +149,48 @@ async function trackStatsServer(recordingIds: string[]): Promise<Record<string, 
   return out;
 }
 
+/**
+ * See AlbumInitial.ratings. Unlike the rest of the album data this never throws: the reviews are
+ * not worth failing the page over. Cached with the page; a DB trigger refreshes the page when a
+ * rating changes (migration 20261214000001, /api/revalidate/album).
+ */
+async function albumRatingsServer(releaseGroupId: string): Promise<CommentRow[] | null> {
+  try {
+    const page = ((await rpc<unknown[]>('get_album_ratings', {
+      p_release_group_id: releaseGroupId,
+      p_sort: 'top',
+      p_limit: ALBUM_RATINGS_PAGE,
+      p_offset: 0,
+    })) ?? []).map(toCommentRow);
+    const ids = Array.from(new Set(page.map((r) => r.user_id)));
+    if (ids.length) {
+      const profs = await rest<(BadgeFields & { id: string })[]>(
+        `profiles?id=in.(${ids.join(',')})&select=id,${BADGE_COLUMNS}`,
+      );
+      const byId = new Map(profs.map((p) => [p.id, p]));
+      for (const r of page) r.badges = byId.get(r.user_id);
+    }
+    return page;
+  } catch (err) {
+    console.error('[serverCatalog] album ratings:', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
 /** Everything public the album page shows above the fold. null = not found; throws if a fetch failed. */
 export async function loadAlbumInitial(releaseGroupId: string): Promise<AlbumInitial | null> {
   if (!UUID_RE.test(releaseGroupId)) return null;
-  const [rows, credits, tracks, scores] = await Promise.all([
+  const [rows, credits, tracks, scores, ratings] = await Promise.all([
     rest<AlbumRow[]>(`release_groups?id=eq.${releaseGroupId}&select=${encodeURIComponent(ALBUM_ROW_SELECT)}`),
     rpc<ReleaseGroupCreditRPC[]>('get_release_group_credits', { p_release_group_id: releaseGroupId }),
     albumTracksServer(releaseGroupId),
     albumCommunityScoresServer(releaseGroupId),
+    albumRatingsServer(releaseGroupId),
   ]);
   const row = rows?.[0];
   if (!row) return null;
   const trackStats = await trackStatsServer(tracks.map((t) => t.recordingId));
-  return { row, credits: credits ?? [], tracks, trackStats, scores };
+  return { row, credits: credits ?? [], tracks, trackStats, scores, ratings };
 }
 
 export interface ArtistInitial {

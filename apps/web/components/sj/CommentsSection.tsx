@@ -14,6 +14,7 @@ import { useSession } from './SessionContext';
 import { supabase } from '../../lib/supabaseClient';
 import { useLanguage } from '../../lib/i18n';
 import { relativeTime } from '../../lib/sj/display';
+import { ALBUM_RATINGS_PAGE, toCommentRow, type CommentRow } from '../../lib/sj/albumRatings';
 
 /**
  * P6 — ranked ratings for an album: every visible rating, commented ones
@@ -25,42 +26,32 @@ import { relativeTime } from '../../lib/sj/display';
  */
 
 export type CommentSort = 'top' | 'newest' | 'highest' | 'lowest' | 'following';
-const PAGE = 10;
-
-interface CommentRow {
-  id: string;
-  user_id: string;
-  username: string | null;
-  display_name: string | null;
-  avatar_url: string | null;
-  is_verified: boolean;
-  /** Badge fields beyond is_verified, from a profiles lookup (get_album_ratings doesn't return them). */
-  badges?: BadgeFields;
-  score: number | null;
-  /** null for a score-only rating (album list). */
-  review_text: string | null;
-  created_at: string;
-  likes: number;
-  replies: number;
-  liked_by_me: boolean;
-  total_count: number;
-}
+const PAGE = ALBUM_RATINGS_PAGE;
 
 export default function CommentsSection({
   parentId,
+  initialRows = null,
   mine,
 }: {
   /** release_group id. */
   parentId: string;
+  /**
+   * First 'top' page rendered on the server (public accounts only), so the reviews are in the
+   * HTML for search engines. Shown until the browser's own fetch (which knows the viewer: likes,
+   * blocks, private accounts they follow) replaces it.
+   */
+  initialRows?: CommentRow[] | null;
   /** The viewer's own rating, pinned first. */
   mine?: { score: number | null; text: string; onEdit: () => void } | null;
 }) {
   const { t, lang } = useLanguage();
   const { userId, profile, requireAuth } = useSession();
   const [sort, setSort] = useState<CommentSort>('top');
-  const [rows, setRows] = useState<CommentRow[] | null>(null);
-  const [total, setTotal] = useState(0);
-  const [allCount, setAllCount] = useState<number | null>(null);
+  const [rows, setRows] = useState<CommentRow[] | null>(initialRows);
+  const [total, setTotal] = useState(initialRows?.[0]?.total_count ?? 0);
+  const [allCount, setAllCount] = useState<number | null>(initialRows ? (initialRows[0]?.total_count ?? 0) : null);
+  // The server rows stay on screen during the first fetch instead of flashing the skeleton.
+  const keepInitial = useRef(initialRows !== null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [failed, setFailed] = useState(false);
   const seq = useRef(0);
@@ -78,23 +69,7 @@ export default function CommentsSection({
         console.error('[comments] get_album_ratings failed:', error.message);
         return null;
       }
-      const page = ((data as any[]) ?? []).map(
-        (r): CommentRow => ({
-          id: r.rating_id,
-          user_id: r.user_id,
-          username: r.username,
-          display_name: r.display_name,
-          avatar_url: r.avatar_url,
-          is_verified: !!r.is_verified,
-          score: r.score == null ? null : Number(r.score),
-          review_text: r.review_text || null,
-          created_at: r.created_at,
-          likes: Number(r.likes),
-          replies: Number(r.replies),
-          liked_by_me: !!r.liked_by_me,
-          total_count: Number(r.total_count),
-        }),
-      );
+      const page = ((data as unknown[]) ?? []).map(toCommentRow);
       // One badge beside each @handle (UserBadges). A failed lookup just leaves the
       // verified check from the RPC row, never the comments themselves.
       const ids = Array.from(new Set(page.map((r) => r.user_id)));
@@ -114,11 +89,14 @@ export default function CommentsSection({
 
   useEffect(() => {
     const my = ++seq.current;
-    setRows(null);
+    const showingInitial = keepInitial.current;
+    if (showingInitial) keepInitial.current = false;
+    else setRows(null);
     setFailed(false);
     fetchPage(sort, 0).then((page) => {
       if (my !== seq.current) return;
       if (!page) {
+        if (showingInitial) return; // keep the server's rows rather than an error
         setFailed(true);
         setRows([]);
         return;
@@ -167,6 +145,9 @@ export default function CommentsSection({
   ];
 
   const hasMine = !!mine && (mine.text.trim() !== '' || mine.score != null);
+  // The server's rows are fetched signed-out, so they can include the viewer's own rating, which
+  // is pinned above; get_album_ratings already excludes it once the browser fetch lands.
+  const visibleRows = (rows ?? []).filter((r) => r.user_id !== userId);
   const titleKey = 'ratingsTitle';
   const count = (allCount ?? 0) + (hasMine ? 1 : 0);
 
@@ -242,7 +223,7 @@ export default function CommentsSection({
             ))
           ) : failed ? (
             <li className="px-4 py-6 text-center text-[13px] text-muted">{t('sj.common.loadError')}</li>
-          ) : rows.length === 0 ? (
+          ) : visibleRows.length === 0 ? (
             hasMine && sort !== 'following' ? null : (
               <li className="px-4 py-8 text-center text-[13px] text-muted">
                 {sort === 'following'
@@ -251,7 +232,7 @@ export default function CommentsSection({
               </li>
             )
           ) : (
-            rows.map((row) => (
+            visibleRows.map((row) => (
               <CommentCard
                 key={row.id}
                 row={row}
@@ -344,7 +325,10 @@ function CommentCard({
               @{handle}
               <PostBadge profile={row.badges ?? { is_verified: row.is_verified }} />
             </span>
-            <span className="block text-[11px] text-muted">{relativeTime(row.created_at, lang)}</span>
+            {/* The server HTML is cached for days, so "3일 전" can legitimately differ on hydrate. */}
+            <span className="block text-[11px] text-muted" suppressHydrationWarning>
+              {relativeTime(row.created_at, lang)}
+            </span>
           </span>
         </Link>
         {row.score != null && <ScoreBadge score={row.score} size={28} ringStroke={2} />}
