@@ -4,6 +4,9 @@ import AlbumPageClient from '../AlbumPageClient';
 import { fetchRatingStats, fetchRelease } from '../release';
 import { loadAlbumInitial } from '../../../../../lib/sj/serverCatalog';
 import { ServerLanguage } from '../../../../../lib/i18n';
+import { koreanArtistLabel } from '../../../../../lib/sj/koreanName';
+
+const BASE_URL = 'https://www.sillajuku.com';
 
 // Server wrapper (2026-11-12): fetches the album's public data so the first HTML has the title,
 // artist, tracklist and community score -- crawlers used to get only the nav and an empty shell.
@@ -44,19 +47,36 @@ export async function generateMetadata({ params }: { params: Params }): Promise<
 
   const typeKo =
     release.release_group_type === 'ep' ? 'EP' : release.release_group_type === 'single' ? '싱글' : '앨범';
-  const pageTitle = ko ? `${artist} - ${title} 평점 · 리뷰 — sillajuku` : `${title} by ${artist} — sillajuku`;
+  // Korean searches are "<artist or album> 평점 / 리뷰 / 평론", usually with the Hangul artist
+  // name (빈지노, not Beenzino), so the Korean title carries both names (SEO, 2026-12-14).
+  const artistKo = koreanArtistLabel(artist, release.artist_hangul); // 빈지노 (Beenzino)
+  const artistKoPossessive = release.artist_hangul ? `${release.artist_hangul}(${artist})의` : `${artist}의`;
+  const yearPart = year ? ` (${year})` : '';
+  const pageTitle = ko
+    ? `${artistKo} - ${title} ${typeKo} 평점 · 리뷰 — sillajuku`
+    : `${title} by ${artist} — sillajuku`;
   const description = ko
     ? count > 0
-      ? `${artist}의 ${typeKo} ${title}${year ? ` (${year})` : ''}. sillajuku에서 ${count.toLocaleString()}명이 평가했어요. 평점과 리뷰를 보고 직접 평가해 보세요.`
-      : `${artist}의 ${typeKo} ${title}${year ? ` (${year})` : ''} 평점과 리뷰. sillajuku에서 직접 평가해 보세요.`
+      ? `${artistKoPossessive} ${typeKo} ${title}${yearPart}. sillajuku에서 ${count.toLocaleString()}명이 평가했어요. 리스너 평점과 리뷰·평론을 보고 직접 평가해 보세요.`
+      : `${artistKoPossessive} ${typeKo} ${title}${yearPart} 평점과 리뷰. sillajuku에서 첫 평점과 평론을 남겨 보세요.`
     : count > 0
-      ? `Rate ${title} by ${artist}${year ? ` (${year})` : ''}. ${typeLabel} rated by ${count.toLocaleString()} ${count === 1 ? 'person' : 'people'} on sillajuku.`
-      : `Rate ${title} by ${artist}${year ? ` (${year})` : ''} on sillajuku — every record you've loved, documented.`;
+      ? `Rate ${title} by ${artist}${yearPart}. ${typeLabel} rated by ${count.toLocaleString()} ${count === 1 ? 'person' : 'people'} on sillajuku.`
+      : `Rate ${title} by ${artist}${yearPart} on sillajuku — every record you've loved, documented.`;
+
+  // Korean has its own URL so Google can index it: Googlebot sends no Accept-Language, so the bare
+  // URL always gave it English and the Korean page was invisible to Google. The bare URL stays
+  // English for crawlers (and x-default); /ko is always Korean. Each version is canonical to its
+  // own URL and both list each other, so this isn't duplicate content. Naver, which asks for
+  // Korean, gets Korean at the bare URL with a canonical pointing at /ko. See middleware.ts.
+  const enUrl = `${BASE_URL}/album/${params.id}`;
+  const koUrl = `${enUrl}/ko`;
+  const url = ko ? koUrl : enUrl;
 
   return {
     title: pageTitle,
     description,
-    openGraph: { title: pageTitle, description },
+    alternates: { canonical: url, languages: { en: enUrl, ko: koUrl, 'x-default': enUrl } },
+    openGraph: { title: pageTitle, description, url, locale: ko ? 'ko_KR' : 'en_US' },
     twitter: { title: pageTitle, description },
   };
 }

@@ -9,9 +9,12 @@ import { NextResponse, type NextRequest } from 'next/server';
 // doesn't change. Same rule as lib/i18n/server.ts getServerLang: the sj-lang cookie, else a
 // Korean first Accept-Language (Naver's crawler sends one), else English.
 //
-// The internal /<lang> URLs aren't public: a request that arrives with that shape gets a 404,
-// so crawlers can't index duplicate copies of every page.
-const LANGS = new Set(['en', 'ko']);
+// /<id>/ko is public (SEO, 2026-12-14): Googlebot sends no Accept-Language, so the bare URL only
+// ever showed it English and the Korean page ("빈지노 - NOWITZKI 앨범 평점 · 리뷰") was never
+// indexed. Now the bare URL is the English canonical (and x-default), /ko is always Korean, and
+// both pages carry canonical + hreflang links to each other ([lang]/page.tsx generateMetadata),
+// so they are language versions, not duplicates. /<id>/en has no reason to exist publicly: it
+// redirects to the bare URL. Humans still get their own language at the bare URL as before.
 
 function langFor(req: NextRequest): 'en' | 'ko' {
   const stored = req.cookies.get('sj-lang')?.value;
@@ -27,10 +30,10 @@ export function middleware(req: NextRequest) {
     url.pathname = `/${parts[0]}/${parts[1]}/${langFor(req)}`;
     return NextResponse.rewrite(url);
   }
-  if (parts.length === 3 && LANGS.has(parts[2])) {
+  if (parts.length === 3 && parts[2] === 'en') {
     const url = req.nextUrl.clone();
-    url.pathname = '/_not-found';
-    return NextResponse.rewrite(url, { status: 404 });
+    url.pathname = `/${parts[0]}/${parts[1]}`;
+    return NextResponse.redirect(url, 308);
   }
   return NextResponse.next();
 }

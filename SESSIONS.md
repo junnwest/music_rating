@@ -4,6 +4,16 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-14 (Mac) — SEO: Korean album/artist pages indexable by Google, Hangul names in titles.**
+- **Goal (Jun):** show up for Korean searches like "nowitzki 평점", "빈지노 평점", "<album> 평론".
+- **Found (fetched the live page as each crawler):** Googlebot sends no Accept-Language, so `/album/<id>` always gave it English (`NOWITZKI by Beenzino — sillajuku`); the Korean `평점 · 리뷰` title only went to clients asking for Korean (Naver). `/album/<id>/ko` was deliberately 404'd and there were no canonical/hreflang links, so the Korean version was invisible to Google. Titles also only used the Latin name (Beenzino) although `artist_aliases` has 빈지노.
+- **URLs (`middleware.ts`):** `/album/<id>/ko` and `/artist/<id>/ko` are public; `/<id>/en` 308s to the bare URL. The bare URL still negotiates for humans (cookie / Accept-Language), unchanged.
+- **Metadata (`album|artist/[id]/[lang]/page.tsx`):** canonical = own URL (bare for en, `/ko` for ko); hreflang en → bare, ko → `/ko`, x-default → bare; `og:url`/`og:locale`. Naver asks for Korean, gets Korean at the bare URL with canonical `/ko`. Name-slug artist URLs (noindex) get no alternates.
+- **Korean titles:** album `빈지노 (Beenzino) - NOWITZKI 앨범 평점 · 리뷰 — sillajuku`; description adds 리뷰·평론 (with 0 ratings: invites the first 평점/평론, no claim of existing reviews). Artist `빈지노 (Beenzino) 앨범 평점 · 리뷰`. English titles unchanged. JSON-LD `MusicGroup.alternateName` = Hangul name.
+- **Hangul name rule (`lib/sj/koreanName.ts`, 9 tests):** `name_native` if Hangul → MB-primary Hangul alias → a Hangul alias whose consonant skeleton matches the Latin name (romanized; edit distance ≤ 0.2) → none. Needed because primaries are often unmarked and other Hangul aliases are legal names (Beenzino: 빈지노 + 임성빈; pH-1: only 박준원). Checked against ~100 real artists: 18 picks by sound, all stage names; 0.34 let TAK → 한원탁 and N4ML → 노사무엘 through, hence 0.2. Album titles only use it when `artist_display` is exactly the primary artist (multi-artist credits stay Latin).
+- **Not done, on purpose:** sitemap hreflang. Album sitemap files are already 5.8 MB raw (39k URLs); two alternates per entry would ~double that. Google reads hreflang from the page HTML, and discovers `/ko` from it. `<html lang>` stays `en`: it's set in the root layout, and making it per-request would end CDN caching; Google ignores the attribute.
+- **Checked:** `next build` + `next start` locally, curl as Googlebot / Naver: titles, canonical, hreflang, 308, Korean body on `/ko`, multi-artist credit. tsc, eslint, vitest (554 pass).
+
 **2026-12-04 (Mac) — API outage: Upstash Redis free-tier quota exhausted.**
 - **Symptom:** web home feed and Charts showed "지금은 불러올 수 없어요 — 서버가 혼잡할 수 있습니다." Site and Supabase were healthy. Every Redis-backed API route (`/api/feed/home`, `/api/feed`, `/api/charts/summary`, `/api/charts/songs`, …) returned 500 with an empty body.
 - **Cause:** Upstash returned `ERR max requests limit exceeded. Limit: 500000, Usage: 500000`. `lib/cache.ts` already catches Redis errors, but `rateLimit()` in `lib/rateLimit.ts` awaited `limiter.limit()` unguarded, so the throw became a 500 on all ~40 routes that rate-limit.

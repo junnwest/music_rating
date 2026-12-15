@@ -26,7 +26,7 @@ export function generateMetadata({ params }: { params: { id: string } }): Metada
 // artist as a real entity (Knowledge Panel / rich result) -- the artist counterpart to the
 // site-wide Organization markup and the album/song AggregateRating markup already shipped.
 export default async function ArtistLayout({ children, params }: { children: ReactNode; params: { id: string } }) {
-  const { name, coverUrl, isMissingId } = await fetchArtist(params.id);
+  const { name, coverUrl, isMissingId, hangulName } = await fetchArtist(params.id);
   if (isMissingId) notFound();
 
   const jsonLd: Record<string, unknown> = {
@@ -36,6 +36,7 @@ export default async function ArtistLayout({ children, params }: { children: Rea
     url: `${BASE_URL}/artist/${params.id}`,
   };
   if (coverUrl) jsonLd.image = coverUrl;
+  if (hangulName) jsonLd.alternateName = hangulName;
 
   return (
     <>

@@ -44,7 +44,11 @@ export default async function AlbumLayout({ children, params }: { children: Reac
           '@type': 'MusicAlbum',
           name: release.native_title || release.title,
           url: `${BASE_URL}/album/${params.id}`,
-          byArtist: { '@type': 'MusicGroup', name: release.artist_display },
+          byArtist: {
+            '@type': 'MusicGroup',
+            name: release.artist_display,
+            ...(release.artist_hangul ? { alternateName: release.artist_hangul } : {}),
+          },
           ...(release.first_release_date ? { datePublished: release.first_release_date } : {}),
           ...(release.release_group_type === 'ep'
             ? { albumReleaseType: 'https://schema.org/EPRelease' }

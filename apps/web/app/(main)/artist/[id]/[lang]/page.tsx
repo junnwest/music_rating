@@ -4,6 +4,10 @@ import ArtistPageClient from '../ArtistPageClient';
 import { fetchArtist } from '../artist';
 import { loadArtistInitial } from '../../../../../lib/sj/serverCatalog';
 import { ServerLanguage } from '../../../../../lib/i18n';
+import { koreanArtistLabel } from '../../../../../lib/sj/koreanName';
+import { isUuidParam } from '../artist';
+
+const BASE_URL = 'https://www.sillajuku.com';
 
 // Server wrapper (2026-11-12): sends the artist's name, photo, stats and discography in the first
 // HTML (crawlers used to get "Artist — community avg 0 · 0 ratings" and a dash for the name).
@@ -28,15 +32,25 @@ export function generateStaticParams() {
 
 export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
   const ko = langOf(params) === 'ko';
-  const { name } = await fetchArtist(params.id);
-  const pageTitle = `${name} — sillajuku`;
+  const { name, hangulName } = await fetchArtist(params.id);
+  // Korean title carries the Hangul name and the words people search with ("빈지노 평점"); same
+  // reasoning and URL scheme as album/[id]/[lang]/page.tsx (SEO, 2026-12-14).
+  const pageTitle = ko ? `${koreanArtistLabel(name, hangulName)} 앨범 평점 · 리뷰 — sillajuku` : `${name} — sillajuku`;
+  const namePossessive = hangulName ? `${hangulName}(${name})의` : `${name}의`;
   const description = ko
-    ? `${name}의 디스코그래피와 앨범별 커뮤니티 평점, 리뷰를 sillajuku에서 확인하세요.`
+    ? `${namePossessive} 디스코그래피와 앨범별 리스너 평점, 리뷰·평론을 sillajuku에서 확인하세요.`
     : `Explore ${name}'s discography, community ratings, and reviews on sillajuku.`;
+  // Name-slug URLs are noindex (layout.tsx), so only real ids get canonical/hreflang links.
+  const enUrl = `${BASE_URL}/artist/${params.id}`;
+  const koUrl = `${enUrl}/ko`;
+  const url = ko ? koUrl : enUrl;
   return {
     title: pageTitle,
     description,
-    openGraph: { title: pageTitle, description },
+    ...(isUuidParam(params.id)
+      ? { alternates: { canonical: url, languages: { en: enUrl, ko: koUrl, 'x-default': enUrl } } }
+      : {}),
+    openGraph: { title: pageTitle, description, url, locale: ko ? 'ko_KR' : 'en_US' },
     twitter: { title: pageTitle, description },
   };
 }
