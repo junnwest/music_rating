@@ -59,6 +59,7 @@ import { spotifyCircuitRemainingMs } from './spotify-circuit';
 import { reconcileItunesMb } from './reconcile-itunes-mb';
 import { discoverArea } from './discover-mb-area';
 import { discoverNewReleases } from './discover-mb-newreleases';
+import { scoreBatch, scoreArtist, saveScore, RESCORE_DAYS } from './coverage';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -248,6 +249,22 @@ const BACKFILL         = process.env.BACKFILL !== '0';
 const BACKFILL_BATCH   = envInt('BACKFILL_BATCH', 25);
 const BACKFILL_POLL_MS = envInt('BACKFILL_POLL_MS', 1_800_000);
 const DEDUP_STATE = path.resolve('scripts/pipeline-dedup-state.json');
+// ── COVERAGE + GAPS lanes (2026-12-14) — measure each artist's gap against Deezer, then fill the
+// biggest gaps first. Every other fallback lane picks artists by a selector (country = 'KR', tier,
+// a name match) and silently never looks at an artist that fails it: D-Hack had 4 of 41 releases
+// because MB never set his country AND he was `known` tier. coverage.ts has the rules.
+//   COVERAGE: scores COVERAGE_BATCH artists per pass (Deezer only, no MB/Apple load); ~70k artists
+//   in ~4 days at the defaults, then re-scores anything older than 30 days. COVERAGE=0 off.
+//   GAPS: takes the GAPS_BATCH highest gap_score artists not tried in 30 days, runs the identity-
+//   gated Apple backfill on each (singles included; suspects stay review-only), re-scores, and records
+//   the result. GAPS=0 off.
+const COVERAGE          = process.env.COVERAGE !== '0';
+const COVERAGE_BATCH    = envInt('COVERAGE_BATCH', 50);
+const COVERAGE_POLL_MS  = envInt('COVERAGE_POLL_MS', 30_000);
+const GAPS              = process.env.GAPS !== '0';
+const GAPS_BATCH        = envInt('GAPS_BATCH', 5);
+const GAPS_MIN_SCORE    = envInt('GAPS_MIN_SCORE', 3);  // one missing album/EP, or three singles
+const GAPS_POLL_MS      = envInt('GAPS_POLL_MS', 300_000);
 
 // ── NEWRELEASES lane (MB date-window sweep) — how the WHOLE catalog stays current ──
 // FRESHNESS alone can't do this: ~3 MB requests per artist × 67.5k artists ≈ 2.3 days of solid MB
@@ -1131,6 +1148,76 @@ async function backfillLoop(db: DB) {
   }
 }
 
+async function coverageLoop(db: DB) {
+  if (!COVERAGE || DRAIN_ONCE) { await beat(db, 'coverage', { status: COVERAGE ? 'idle (drain-only)' : 'off', last_active: now() }); return; }
+  let scored = 0, errs = 0;
+  for (;;) {
+    try {
+      const r = await scoreBatch(db, COVERAGE_BATCH);
+      scored += r.scored;
+      await beat(db, 'coverage', { status: r.scored ? 'running' : 'idle (all fresh)', last_active: now(), items_done: scored, errors: errs,
+        current_item: `+${r.scored} ${JSON.stringify(r.tally)}${r.wrapped ? ' · sweep wrapped' : ''}` });
+      await sleep(r.scored ? COVERAGE_POLL_MS : 3_600_000); // nothing stale: check hourly
+    } catch (e) {
+      errs++;
+      await beat(db, 'coverage', { status: 'error', last_active: now(), errors: errs, current_item: (e as Error).message.slice(0, 120) });
+      console.log(`  [coverage] ERROR: ${(e as Error).message.slice(0, 200)}`);
+      await sleep(COVERAGE_POLL_MS * 4);
+    }
+  }
+}
+
+async function gapsLoop(db: DB) {
+  if (!GAPS || DRAIN_ONCE) { await beat(db, 'gaps', { status: GAPS ? 'idle (drain-only)' : 'off', last_active: now() }); return; }
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const run = promisify(execFile);
+  let filled = 0, tried = 0, errs = 0;
+  for (;;) {
+    try {
+      if (itunesBlocked()) { await beat(db, 'gaps', { status: 'blocked (iTunes 403)', last_active: now(), errors: errs }); await sleep(GAPFILL_BLOCK_COOLDOWN_MS); continue; }
+      const retryBefore = new Date(Date.now() - RESCORE_DAYS * 86_400_000).toISOString();
+      const { data: todo, error } = await db.from('artist_coverage')
+        .select('artist_id, gap_score, missing_count, missing_singles, artists(name, country, native_language)')
+        .eq('status', 'scored').gte('gap_score', GAPS_MIN_SCORE)
+        .or(`backfill_at.is.null,backfill_at.lt.${retryBefore}`)
+        .order('korean', { ascending: false }).order('gap_score', { ascending: false }).limit(GAPS_BATCH); // Korean scene first
+      if (error) throw new Error(`gaps query: ${error.message}`);
+      if (!todo?.length) { await beat(db, 'gaps', { status: 'idle (no gaps due)', last_active: now(), items_done: filled }); await sleep(GAPS_POLL_MS); continue; }
+      const tsxCli = [path.resolve('node_modules/tsx/dist/cli.mjs'), path.resolve('../../node_modules/tsx/dist/cli.mjs')].find(p => fs.existsSync(p));
+      if (!tsxCli) throw new Error('tsx CLI not found — cannot run the backfill');
+      for (const t of todo as any[]) {
+        const a = t.artists ?? {};
+        // The KR store as the native store for Korean artists, including the ones MB never gave a country.
+        const kr = a.country === 'KR' || a.native_language === 'ko' || /[가-힣]/.test(a.name ?? '');
+        await beat(db, 'gaps', { status: 'running', last_active: now(), items_done: filled, errors: errs, current_item: `${a.name} (gap ${t.gap_score})` });
+        let result = '';
+        try {
+          const { stdout } = await run(process.execPath,
+            [tsxCli, '--env-file=.env.local', 'scripts/discover-itunes-backfill.ts', `--artist-id=${t.artist_id}`, `--country=${kr ? 'KR' : (a.country ?? 'XX')}`, '--include-singles', '--ingest'],
+            { maxBuffer: 32 << 20, windowsHide: true, timeout: 1_800_000 });
+          const ing = Number(stdout.match(/INGESTED (\d+)/)?.[1] ?? 0);
+          const abort = stdout.match(/ABORT: ([^\n]*)/)?.[1];
+          result = abort ? `apple: ${abort.slice(0, 120)}` : `apple +${ing}`;
+          filled += ing;
+        } catch (e) { result = `error: ${(e as Error).message.slice(0, 120)}`; }
+        const row = await scoreArtist(db, t.artist_id); // re-measure, so the gap left shows in artist_coverage
+        await saveScore(db, row);
+        await db.from('artist_coverage').update({ backfill_at: now(), backfill_result: result }).eq('artist_id', t.artist_id);
+        tried++;
+        console.log(`  [gaps] ${a.name}: gap ${t.gap_score} → ${row.gap_score ?? '?'} (${result})`);
+      }
+      await beat(db, 'gaps', { status: 'idle', last_active: now(), items_done: filled, errors: errs, current_item: `tried ${tried} · +${filled} releases` });
+      await sleep(GAPS_POLL_MS);
+    } catch (e) {
+      errs++;
+      await beat(db, 'gaps', { status: 'error', last_active: now(), errors: errs, current_item: (e as Error).message.slice(0, 120) });
+      console.log(`  [gaps] ERROR: ${(e as Error).message.slice(0, 200)}`);
+      await sleep(GAPS_POLL_MS);
+    }
+  }
+}
+
 async function dedupLoop(db: DB) {
   if (!DEDUP_DETECT) { await beat(db, 'dedup', { status: 'off', last_active: now() }); return; }
   const { execFile } = await import('node:child_process');
@@ -1370,6 +1457,8 @@ async function main() {
     supervise(db, 'recency-spotify', recencySpotifyLoop), // Spotify — same job, independent circuit/cursor
     supervise(db, 'reconcile', reconcileLoop), // link source='itunes' rows to MB once it catches up
     supervise(db, 'backfill', backfillLoop),   // iTunes — old albums/EPs MB never catalogued (KR, slow sweep)
+    supervise(db, 'coverage', coverageLoop), // Deezer gap score per artist (coverage.ts)
+    supervise(db, 'gaps', gapsLoop),         // fill the biggest gaps first, any country or tier (iTunes, identity-gated)
     supervise(db, 'dedup', dedupLoop),    // cross-language duplicate detection (daily, report-only by default)
     supervise(db, 'area', areaLoop),           // MB country/area re-sweep — keeps KR coverage current (weekly)
     supervise(db, 'newreleases', newReleasesLoop), // MB date-window sweep — flags artists with actual new releases (daily)

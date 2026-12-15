@@ -75,6 +75,28 @@ export async function artistAlbums(artistId: number, limit = 100): Promise<DzAlb
   }));
 }
 
+/** The artist's whole Deezer discography, paged (artistAlbums stops at one page). Capped at `max`;
+ *  `truncated` says the cap was hit, so a caller counting "missing" knows the list is partial. */
+export async function artistAlbumsAll(artistId: number, max = 300): Promise<{ albums: DzAlbum[]; truncated: boolean } | null> {
+  const albums: DzAlbum[] = [];
+  for (let index = 0; albums.length < max; index += 100) {
+    const data = await dz(`/artist/${artistId}/albums?limit=100&index=${index}`);
+    if (!data) return index === 0 ? null : { albums, truncated: true }; // a failed later page: partial
+    for (const x of data.data ?? []) albums.push({
+      id: x.id, title: x.title, recordType: (x.record_type ?? 'album').toLowerCase(),
+      releaseDate: x.release_date || null, cover: x.cover_xl || x.cover_big || null, nbTracks: x.nb_tracks ?? 0,
+    });
+    if (!data.next || !(data.data ?? []).length) return { albums, truncated: false };
+  }
+  return { albums: albums.slice(0, max), truncated: true };
+}
+
+/** Track count of one album (0 when unknown). One request; no per-track ISRC lookups. */
+export async function albumTrackCount(albumId: number): Promise<number> {
+  const a = await dz(`/album/${albumId}`);
+  return a?.nb_tracks ?? 0;
+}
+
 /**
  * Full album with tracks. ISRC lives only on /track/{id}, so when `withIsrc` we fetch it per
  * track (the cost of clean identity — kept bounded by the small fallback set). Embedded album

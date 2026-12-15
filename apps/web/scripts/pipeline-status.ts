@@ -43,6 +43,23 @@ async function main() {
   console.log(`    artists ${artists} · release_groups ${groups} · releases ${releases} · recordings ${recordings} · release_tracks ${tracks}`);
   console.log(`    enrichment: embedded ${embedded}/${groups} · covered ${covered}/${groups}`);
 
+  // ── coverage ── the completeness number (coverage.ts): how much of each artist's Deezer discography
+  // we hold. Falling "with a gap" = the gaps lane is winning; rising = a new kind of gap appeared.
+  const [cvScored, cvUnproven, cvUnresolved, cvGap, cvBig, cvFilled] = await Promise.all([
+    count(db, 'artist_coverage', q => q.eq('status', 'scored')),
+    count(db, 'artist_coverage', q => q.eq('status', 'unproven')),
+    count(db, 'artist_coverage', q => q.eq('status', 'unresolved')),
+    count(db, 'artist_coverage', q => q.eq('status', 'scored').gte('gap_score', 3)),
+    count(db, 'artist_coverage', q => q.eq('status', 'scored').gte('missing_count', 3)),
+    count(db, 'artist_coverage', q => q.not('backfill_at', 'is', null)),
+  ]);
+  const { data: worst } = await db.from('artist_coverage').select('gap_score, missing_count, missing_singles, artists(name)')
+    .eq('status', 'scored').order('gap_score', { ascending: false }).limit(5);
+  console.log('\n  ── coverage (vs Deezer) ──');
+  console.log(`    scored ${cvScored} · not provable ${cvUnproven} · not on Deezer ${cvUnresolved}`);
+  console.log(`    with a gap (score ≥3) ${cvGap} · missing 3+ albums/EPs ${cvBig} · gap backfill tried ${cvFilled}`);
+  if (worst?.length) console.log(`    biggest: ${worst.map((w: any) => `${w.artists?.name} ${w.missing_count}+${w.missing_singles}s`).join(' · ')}`);
+
   // ── throughput ── drain rate from queue.processed_at (DB-persistent → survives restarts).
   // This is the rate that actually reduces `pending`, so the ETA reflects when the 5k finishes.
   const since = (m: number) => new Date(Date.now() - m * 60_000).toISOString();

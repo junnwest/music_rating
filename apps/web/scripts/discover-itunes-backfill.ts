@@ -418,8 +418,10 @@ function logArtist(r: BackfillResult, name: string, ingest: boolean): void {
 }
 
 async function runSingle(db: DB, artist: string, opts: BackfillOpts, ingest: boolean, includeSingles: boolean, ingestSuspects: boolean): Promise<void> {
-  const { data: rows } = await db.from('artists').select('id, name, name_native, native_language')
-    .eq('ingest_state', 'tracks_done').ilike('name', artist).limit(1);
+  // --artist-id=<uuid> (the gaps lane): names aren't unique, ids are.
+  const byId = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(artist);
+  const base = db.from('artists').select('id, name, name_native, native_language').eq('ingest_state', 'tracks_done');
+  const { data: rows } = await (byId ? base.eq('id', artist) : base.ilike('name', artist)).limit(1);
   const a = rows?.[0] as BackfillArtist | undefined;
   if (!a) { console.log(`No tracks_done artist named "${artist}".`); return; }
   console.log(`${ingest ? '⚠ INGESTING (LIVE)' : 'REPORT-ONLY'} — ${a.name}`);
@@ -507,7 +509,7 @@ async function main() {
   const INGEST_SUSPECTS = args.includes('--ingest-suspects');
   const RESET = args.includes('--reset');
   const COUNTRY = arg('--country') ?? 'KR';
-  const ARTIST = arg('--artist') ?? null;
+  const ARTIST = arg('--artist-id') ?? arg('--artist') ?? null;
   const LIMIT = arg('--limit') ? parseInt(arg('--limit')!, 10) : null;
 
   const db = getDB();
