@@ -23,7 +23,7 @@ import {
   getDB, releaseGroupKey, createSpotifyIngestContext, findOrCreateReleaseGroup, ingestEdition,
   detectLanguage, type SpotifyAlbumInput, type DB,
 } from './spotify-ingest-core';
-import { searchAlbum, fetchDiscography, fetchAlbumTracks, spotifyBlocked, SpotifyBlockedError } from './spotify-client';
+import { searchAlbum, fetchDiscography, fetchAlbumTracks, spotifyBlocked, SpotifyBlockedError, ourCredit } from './spotify-client';
 import { appleIdentityEvidence, identityProven } from './itunes-identity';
 
 export interface RecencyArtist { id: string; name: string; name_native: string | null }
@@ -55,7 +55,11 @@ export async function scanArtistRecencySpotify(
   // "seed from what we already have" strategy as the iTunes version, avoids the
   // ambiguity of a bare artist-name search matching the wrong same-named artist.
   const seed = await searchAlbum(seedTitle, a.name_native ?? a.name);
-  const artistId = seed?.artists[0]?.id; // primary credited artist on the seed hit
+  // Our artist among the credits (a collab can list a co-artist first). No name match → stop: searchAlbum
+  // falls back to a substring hit or the first result, which is how "Julio Caesar" became Jul, "DALEXO"
+  // Dalex and "Disclosure Unbound" Disclosure (111 rows on 8 artists, 2026-12-02). The identity gate
+  // below then has to prove the name-matched artist.
+  const artistId = seed ? ourCredit(seed.artists, [a.name, a.name_native])?.id : undefined;
   if (!seed || !artistId) return { resolved: false, ingested: 0, gaps: [] };
 
   const albums = (await fetchDiscography(artistId)).filter(al => al.artists.some(x => x.id === artistId));

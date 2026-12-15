@@ -129,6 +129,14 @@ export async function searchAlbum(title: string, artist: string): Promise<Spotif
   );
 }
 
+/** The credited artist on a Spotify album who is OUR artist (name or any held name, normalized
+ *  equality), or null. A collaboration often lists a co-artist first ("Danish Sabri / Shabab Sabri /
+ *  Sajid-Wajid"), so artists[0] is not "the artist" (2026-12-02). */
+export function ourCredit(artists: { id: string; name: string }[], names: (string | null | undefined)[]): { id: string; name: string } | null {
+  const want = new Set(names.filter(Boolean).map(n => norm(n as string)).filter(Boolean));
+  return artists.find(x => want.has(norm(x.name))) ?? null;
+}
+
 /** One album by Spotify id (null when not found, throttled, or the circuit is open). */
 export async function fetchAlbum(albumId: string): Promise<SpotifyAlbum | null> {
   return (await spotifyGet(`/albums/${albumId}?market=${MARKET}`, 'identity-audit')) ?? null;

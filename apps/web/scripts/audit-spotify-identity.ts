@@ -3,30 +3,31 @@
  * "Jul" put 9 singles on the French rapper Jul's page). The lane now checks identity before ingesting
  * (discover-spotify-recency.ts, IDENTITY GATE); this re-checks the Spotify rows it added before that.
  *
- * Per artist holding source='spotify' groups:
- *   1. the Spotify artist id those groups came from (album lookup of a held releases.spotify_id;
- *      the majority primary artist when they disagree),
- *   2. that artist's Spotify discography,
- *   3. the same evidence rule as the Apple lanes (itunes-identity.ts) against the groups we hold from
- *      OTHER sources: a shared non-self-titled title, or a shared record (date ±3 d, track count).
- * Not proven → the artist's Spotify-sourced groups are marked remove. An artist with no
- * non-Spotify groups can't be checked and is kept (reported as "no base").
+ * CHECKED THROUGH DEEZER, NOT SPOTIFY. Spotify blocks this app for 24 h after ~15 requests, and that
+ * block is shared with the live site (2026-12-02), so a 292-artist audit via Spotify is not possible.
+ * Deezer is the stand-in for "which artist is this release by":
+ *   1. each Spotify-sourced title (up to 4 per artist) is looked up on Deezer; hits with the same title
+ *      credited to a name we hold for the artist (name, native name, aliases) give candidate Deezer artists,
+ *   2. each candidate's Deezer discography goes through the same evidence rule as the Apple lanes
+ *      (itunes-identity.ts) against the groups we hold from OTHER sources: a shared non-self-titled
+ *      title, or a shared record (date ±3 d, track count),
+ *   3. any candidate proven → keep. Candidates found but none proven → the artist's Spotify-sourced
+ *      groups are marked remove. Not on Deezer under our names, or no non-Spotify groups → kept, reported.
+ * Conservative by design: a Deezer page mixing two same-name acts proves itself, so this can miss bad
+ * rows, but it doesn't remove an artist's real releases on a guess.
  *
  * TWO STEPS, so Jun sees the list first:
  *   npx tsx --env-file=.env.local scripts/audit-spotify-identity.ts                 # report → --out
  *   npx tsx --env-file=.env.local scripts/audit-spotify-identity.ts --apply-from=scripts/data/spotify-identity-report.jsonl
  * Apply deletes only groups with no user data (rating, review, list/mix item, pin, save), backing
  * each up to scripts/data/spotify-identity-backup-<date>.jsonl first.
- *
- * Spotify throttles this app hard and shares its circuit with the live site: the run stops (and
- * resumes from --out next time) as soon as the circuit opens, so a blocked call never reads as "unproven".
  */
 import * as fs from 'node:fs';
 import { getDB } from './spotify-ingest-core';
-import { fetchAlbum, fetchDiscography, SpotifyBlockedError } from './spotify-client';
-import { spotifyCircuitRemainingMs } from './spotify-circuit';
+import { searchAlbumsByTitle, searchAlbums, artistAlbums } from './deezer-client';
 import { appleIdentityEvidence, identityProven } from './itunes-identity';
-import { hasNoUserData } from './junk-rule';
+import { hasNoUserData, streamingArtist } from './junk-rule';
+import { albumKey } from './itunes-client';
 
 const arg = (f: string) => process.argv.find(a => a.startsWith(`${f}=`))?.split('=').slice(1).join('=');
 const OUT = arg('--out') ?? 'scripts/data/spotify-identity-report.jsonl';
@@ -34,8 +35,11 @@ const APPLY_FROM = arg('--apply-from');
 const LIMIT = Number(arg('--limit') ?? Infinity);
 const db = getDB();
 
+const norm = (s: string | null | undefined) => (s ?? '').toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '');
+const titleKey = (t: string) => norm(albumKey(t));
+
 interface Row {
-  artistId: string; artist: string; spotifyArtistId: string | null; remove: boolean; reason: string;
+  artistId: string; artist: string; deezerArtistIds: number[]; remove: boolean; reason: string;
   shared: string[]; byRecord: number; groups: { id: string; title: string; date: string | null }[]; at: string;
 }
 
@@ -49,45 +53,72 @@ async function allPages<T>(q: (from: number) => PromiseLike<{ data: T[] | null; 
   }
 }
 
+/** Spotify-sourced groups by artist. Starts from releases.spotify_id (UNIQUE, so indexed): filtering
+ *  release_groups by `source` scans all ~840k rows and times out under pipeline load (2026-12-02). */
+async function spotifyGroupsByArtist() {
+  const rels = await allPages<any>(from => db.from('releases').select('release_group_id')
+    .not('spotify_id', 'is', null).order('spotify_id').range(from, from + 999));
+  const gids = [...new Set(rels.map(r => r.release_group_id).filter(Boolean))] as string[];
+  const byArtist = new Map<string, any[]>();
+  for (let i = 0; i < gids.length; i += 100) {
+    const { data, error } = await db.from('release_groups').select('id, title, first_release_date, primary_artist_id')
+      .in('id', gids.slice(i, i + 100)).eq('source', 'spotify');
+    if (error) throw new Error(error.message);
+    for (const g of data ?? []) byArtist.set(g.primary_artist_id, [...(byArtist.get(g.primary_artist_id) ?? []), g]);
+  }
+  return byArtist;
+}
+
 async function report() {
   const done = new Set(fs.existsSync(OUT) ? fs.readFileSync(OUT, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l).artistId) : []);
-  const sp = await allPages<any>(from => db.from('release_groups').select('id, title, first_release_date, primary_artist_id, releases(spotify_id)')
-    .eq('source', 'spotify').order('id').range(from, from + 999));
-  const byArtist = new Map<string, any[]>();
-  for (const g of sp) byArtist.set(g.primary_artist_id, [...(byArtist.get(g.primary_artist_id) ?? []), g]);
+  const byArtist = await spotifyGroupsByArtist();
   const todo = [...byArtist.keys()].filter(id => !done.has(id)).slice(0, LIMIT);
   console.log(`[spotify-identity] ${todo.length} artist(s) to check (${done.size} already in ${OUT})`);
   const tally: Record<string, number> = {};
   for (const artistId of todo) {
-    if ((await spotifyCircuitRemainingMs()) > 0) { console.log('[spotify-identity] Spotify circuit open — stopping; re-run later to resume'); break; }
     const groups = byArtist.get(artistId)!;
     const { data: a } = await db.from('artists').select('name, name_native').eq('id', artistId).maybeSingle();
     const { data: base } = await db.from('release_groups').select('title, native_title, first_release_date, source, releases(total_tracks)')
       .eq('primary_artist_id', artistId).or('source.is.null,source.neq.spotify');
-    const rec = (remove: boolean, reason: string, spotifyArtistId: string | null, shared: string[] = [], byRecord = 0): Row => ({
-      artistId, artist: a?.name ?? '', spotifyArtistId, remove, reason, shared, byRecord,
+    const rec = (remove: boolean, reason: string, deezerArtistIds: number[] = [], shared: string[] = [], byRecord = 0): Row => ({
+      artistId, artist: a?.name ?? '', deezerArtistIds, remove, reason, shared, byRecord,
       groups: groups.map(g => ({ id: g.id, title: g.title, date: g.first_release_date })), at: new Date().toISOString(),
     });
     let row: Row;
-    if (!base?.length) row = rec(false, 'no base (no non-Spotify groups to compare)', null);
+    if (!base?.length) row = rec(false, 'no base (no non-Spotify groups to compare)');
     else {
-      // Which Spotify artist the rows came from: look up up to 3 held albums, take the majority.
-      const ids = [...new Set(groups.flatMap(g => (g.releases ?? []).map((r: any) => r.spotify_id)).filter(Boolean))].slice(0, 3) as string[];
-      const tally2 = new Map<string, number>();
-      for (const id of ids) { const al = await fetchAlbum(id); const x = al?.artists?.[0]?.id; if (x) tally2.set(x, (tally2.get(x) ?? 0) + 1); }
-      const spId = [...tally2.entries()].sort((x, y) => y[1] - x[1])[0]?.[0] ?? null;
-      if ((await spotifyCircuitRemainingMs()) > 0) { console.log('[spotify-identity] Spotify circuit open — stopping; re-run later to resume'); break; }
-      if (!spId) row = rec(false, 'Spotify album lookup failed (kept)', null);
+      const names = (await streamingArtist(db, artistId)).names;
+      const want = new Set(names.map(norm).filter(Boolean));
+      const cands = new Set<number>();
+      for (const g of groups.slice(0, 4)) {
+        const k = titleKey(g.title);
+        for (const h of await searchAlbumsByTitle(g.title, 100).catch(() => []))
+          if (titleKey(h.title) === k && want.has(norm(h.artistName)) && h.artistId) cands.add(h.artistId);
+        if (cands.size) continue;
+        for (const n of names.slice(0, 3)) { // the fielded form finds some the plain one ranks away
+          for (const h of await searchAlbums(n, g.title, 10).catch(() => []))
+            if (titleKey(h.title) === k && want.has(norm(h.artist))) {
+              for (const x of await searchAlbumsByTitle(h.title, 100).catch(() => [])) if (x.id === h.id && x.artistId) cands.add(x.artistId);
+            }
+        }
+      }
+      if (!cands.size) row = rec(false, 'undetermined: not on Deezer under our names (kept)');
       else {
-        const disc = (await fetchDiscography(spId)).filter(al => al.artists.some(x => x.id === spId));
-        if ((await spotifyCircuitRemainingMs()) > 0) { console.log('[spotify-identity] Spotify circuit open — stopping; re-run later to resume'); break; }
-        const ev = appleIdentityEvidence([a?.name, a?.name_native], base.map((o: any) => ({
+        const ours = base.map((o: any) => ({
           titles: [o.title, o.native_title].filter(Boolean), date: o.first_release_date,
           tracks: Math.max(0, ...((o.releases ?? []) as { total_tracks: number | null }[]).map(x => x.total_tracks ?? 0)),
-        })), disc.map(al => ({ title: al.name, date: al.release_date_precision === 'day' ? al.release_date : null, tracks: al.total_tracks ?? 0 })));
-        row = !disc.length ? rec(false, 'empty Spotify discography (kept)', spId)
-            : identityProven(ev) ? rec(false, 'proven', spId, ev.shared, ev.byRecord)
-            : rec(true, ev.selfTitledOnly ? 'not proven (self-titled match only)' : 'not proven: no shared title or record', spId, ev.shared, ev.byRecord);
+        }));
+        let best: { shared: string[]; byRecord: number; selfTitledOnly: boolean } | null = null, proven = false;
+        for (const id of cands) {
+          const albums = await artistAlbums(id, 100).catch(() => null);
+          if (!albums) continue;
+          const ev = appleIdentityEvidence([a?.name, a?.name_native], ours, albums.map(x => ({ title: x.title, date: x.releaseDate, tracks: x.nbTracks })));
+          if (!best || ev.shared.length + ev.byRecord > best.shared.length + best.byRecord) best = ev;
+          if (identityProven(ev)) { proven = true; break; }
+        }
+        row = !best ? rec(false, 'Deezer discography lookup failed (kept)', [...cands])
+            : proven ? rec(false, 'proven (Deezer)', [...cands], best.shared, best.byRecord)
+            : rec(true, best.selfTitledOnly ? 'not proven (self-titled match only)' : 'not proven: no shared title or record', [...cands], best.shared, best.byRecord);
       }
     }
     fs.appendFileSync(OUT, JSON.stringify(row) + '\n');
@@ -115,7 +146,4 @@ async function apply(file: string) {
   console.log(`[spotify-identity] done: DELETED ${deleted}, kept ${kept}, backup ${backup}`);
 }
 
-(APPLY_FROM ? apply(APPLY_FROM) : report()).then(() => process.exit(0)).catch(e => {
-  if (e instanceof SpotifyBlockedError) { console.log('[spotify-identity] Spotify blocked — stopping; re-run later to resume'); process.exit(0); }
-  console.error(e); process.exit(1);
-});
+(APPLY_FROM ? apply(APPLY_FROM) : report()).then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });
