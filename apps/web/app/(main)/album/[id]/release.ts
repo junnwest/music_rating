@@ -10,6 +10,7 @@ export interface ReleaseRow {
   native_title: string | null;
   release_group_type: string | null;
   first_release_date: string | null;
+  cover_url: string | null;
   /** Hangul name of the artist for Korean titles (빈지노 for Beenzino), or null. See koreanName.ts. */
   artist_hangul: string | null;
 }
@@ -22,7 +23,7 @@ interface ReleaseQueryRow extends Omit<ReleaseRow, 'artist_hangul'> {
 export async function fetchRelease(id: string): Promise<ReleaseRow | null> {
   if (!UUID_RE.test(id)) return null;
   const rows = await rest<ReleaseQueryRow[]>(
-    `release_groups?id=eq.${id}&select=title,artist_display,native_title,release_group_type,first_release_date,` +
+    `release_groups?id=eq.${id}&select=title,artist_display,native_title,release_group_type,first_release_date,cover_url,` +
       `artists!release_groups_primary_artist_id_fkey(name,name_native,artist_aliases(alias,primary_for_locale))` +
       `&artists.artist_aliases.script=eq.hangul`,
   );

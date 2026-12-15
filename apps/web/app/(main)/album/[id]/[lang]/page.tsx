@@ -77,7 +77,8 @@ export async function generateMetadata({ params }: { params: Params }): Promise<
     description,
     alternates: { canonical: url, languages: { en: enUrl, ko: koUrl, 'x-default': enUrl } },
     openGraph: { title: pageTitle, description, url, locale: ko ? 'ko_KR' : 'en_US' },
-    twitter: { title: pageTitle, description },
+    // Large card: the album preview image ([lang]/opengraph-image.tsx) is the point of the share.
+    twitter: { card: 'summary_large_image', title: pageTitle, description },
   };
 }
 

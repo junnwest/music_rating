@@ -32,3 +32,35 @@ export async function loadJakartaFonts() {
     }))
   );
 }
+
+/**
+ * Noto Sans KR at the given weights, subset to just `text`, for cards that show Hangul (album
+ * cards, 2026-12-14). Without it next/og falls back to fetching Noto Sans KR itself, but only at
+ * the regular weight, so Korean titles look thin next to the bold Latin ones. Same source and
+ * subsetting as next/og's own fallback (Google Fonts css2 `text=`), so each file is a few KB.
+ * Returns [] when there is no Hangul or the fetch fails; next/og's fallback still covers it then.
+ */
+export async function loadKoreanFonts(text: string, weights: (500 | 600 | 700 | 800)[]) {
+  const hangul = Array.from(new Set(Array.from(text).filter((ch) => /[ᄀ-ᇿ㄰-㆏가-힣]/.test(ch)))).join('');
+  if (!hangul) return [];
+  const loaded = await Promise.all(
+    weights.map(async (weight) => {
+      try {
+        const css = await (
+          await fetch(
+            `https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@${weight}&text=${encodeURIComponent(hangul)}`,
+            { signal: AbortSignal.timeout(4000) },
+          )
+        ).text();
+        const src = css.match(/src: url\((.+?)\) format\('(opentype|truetype)'\)/)?.[1];
+        if (!src) return null;
+        const res = await fetch(src, { signal: AbortSignal.timeout(4000) });
+        if (!res.ok) return null;
+        return { name: 'Noto Sans KR', data: await res.arrayBuffer(), weight, style: 'normal' as const };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return loaded.filter((f): f is NonNullable<typeof f> => f !== null);
+}

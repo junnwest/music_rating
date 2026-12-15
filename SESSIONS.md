@@ -4,6 +4,12 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-14 (Mac, latest) — Album link preview images.**
+- Shared album links showed the generic site card. New `album/[id]/[lang]/opengraph-image.tsx` (1200×630, one per language): cover (fetched to a data URL with a 4 s timeout; grey square if it fails), title, artist (Korean card: `빈지노 (Beenzino)`), type · year, and the community score (`4.0  평점 / 5 · 10명 평가`), or `첫 평점을 남겨 보세요` with no ratings. Revalidates daily.
+- Hangul: Plus Jakarta Sans has none. New `loadKoreanFonts()` in `lib/og-fonts.ts` fetches Noto Sans KR from Google Fonts subset to the card's text at 500–800 (next/og's own fallback only gets the regular weight, so Korean titles looked thin). If it fails, next/og's fallback still renders Hangul.
+- Album pages now set `twitter:card` = `summary_large_image` (was `summary` from the root layout). `fetchRelease` also selects `cover_url`.
+- **Checked:** local build, rendered and looked at the en/ko cards for NOWITZKI, a Hangul-titled album (기리보이 졸업식) and an unrated single.
+
 **2026-12-14 (Mac, later) — SEO: reviews are in the album page HTML; cached pages refresh when ratings change.**
 - **Why:** Search Console showed ~1,000 queries with 1–2 clicks each, almost all obscure English long-tail. Of ~880k album pages, 337 albums have any rating and 54 ratings have text, and the reviews (the only text no other site has) loaded in the browser only: checked 3 reviewed albums, none had the review in the server HTML.
 - **Server-rendered reviews:** `loadAlbumInitial` fetches the first `get_album_ratings` page ('top', 10) with the anon key, so only public accounts, exactly what a signed-out visitor sees, plus badges. `CommentsSection` takes `initialRows`, shows them during its own fetch (no skeleton flash), keeps them if that fetch fails, and filters out the viewer's own row (the server list is signed-out). Relative time has `suppressHydrationWarning` (cached HTML). A failed server fetch returns null and the list loads client-side as before.
