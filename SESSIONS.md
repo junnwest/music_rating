@@ -4,6 +4,13 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-15/16 (Windows) — Deezer gap fill imported other artists; lane paused and cleaned up.**
+
+- Overnight the `gaps` lane's Deezer step added 1,722 groups on 74 artists; 76 had a KR ISRC. Cause: `coverage.ts` proves the Deezer *page*, but generic-name pages merge several acts, and biggest-gap-first picks exactly those. The two dry-run artists (Uneducated Kid, Brother Su) were easy cases. `GAPS` and `GAPS_DEEZER` now default off in `pipeline.ts`.
+- Deleted 1,643 groups without a KR ISRC and their 13,822 recordings (none had user data). Tested first as the same transaction with ROLLBACK (counts matched, no orphans), backup `scripts/data/deezer-gapfill-backup-20261216.json`, real run guarded by a count assert.
+- The lane's Apple step added 1,129 groups on 42 artists: review buckets in `scripts/data/gaps-apple-review-20261216.json` (7 artists/66 wrong, 11/66 unsure, 24/997 right). 12-18: the 66 wrong ones deleted (+105 recordings, no user data; rolled-back dry run matched; backup `scripts/data/gaps-apple-wrong-backup-20261218.json`).
+- New rule from Jun: anything that touches the DB gets tested before it runs.
+
 **2026-12-14 (Mac, latest) — Album link preview images.**
 - Shared album links showed the generic site card. New `album/[id]/[lang]/opengraph-image.tsx` (1200×630, one per language): cover (fetched to a data URL with a 4 s timeout; grey square if it fails), title, artist (Korean card: `빈지노 (Beenzino)`), type · year, and the community score (`4.0  평점 / 5 · 10명 평가`), or `첫 평점을 남겨 보세요` with no ratings. Revalidates daily.
 - Hangul: Plus Jakarta Sans has none. New `loadKoreanFonts()` in `lib/og-fonts.ts` fetches Noto Sans KR from Google Fonts subset to the card's text at 500–800 (next/og's own fallback only gets the regular weight, so Korean titles looked thin). If it fails, next/og's fallback still renders Hangul.

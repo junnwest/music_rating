@@ -262,13 +262,13 @@ const DEDUP_STATE = path.resolve('scripts/pipeline-dedup-state.json');
 const COVERAGE          = process.env.COVERAGE !== '0';
 const COVERAGE_BATCH    = envInt('COVERAGE_BATCH', 50);
 const COVERAGE_POLL_MS  = envInt('COVERAGE_POLL_MS', 30_000);
-const GAPS              = process.env.GAPS !== '0';
+const GAPS              = process.env.GAPS === '1'; // OFF since 12-15: biggest gaps were mostly mixed same-name pages
 const GAPS_BATCH        = envInt('GAPS_BATCH', 5);
 const GAPS_MIN_SCORE    = envInt('GAPS_MIN_SCORE', 3);  // one missing album/EP, or three singles
 const GAPS_POLL_MS      = envInt('GAPS_POLL_MS', 300_000);
 // Then Deezer for what Apple couldn't fill (deezer-gapfill.ts). GAPS_DEEZER=0 off. Per-pass cap: each
 // release costs one Deezer request per track (ISRCs), and the rest is picked up after the retry window.
-const GAPS_DEEZER       = process.env.GAPS_DEEZER !== '0';
+const GAPS_DEEZER       = process.env.GAPS_DEEZER === '1'; // OFF since 12-15: mixed Deezer pages imported other artists
 const GAPS_DEEZER_MAX   = envInt('GAPS_DEEZER_MAX', 25);
 
 // ── NEWRELEASES lane (MB date-window sweep) — how the WHOLE catalog stays current ──
