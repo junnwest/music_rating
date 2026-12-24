@@ -28,7 +28,8 @@
  * (release_groups.title_language — "eng" is never stored, it proves nothing)
  * → the title's script (Hangul ⇒ ko, kana ⇒ ja) → the artist's
  * native-script name language (ko/ja only; the stored `zh` is a kanji false
- * positive for Japanese names) → the artist's country, for countries whose acts
+ * positive for Japanese names; ignored when the artist's country disagrees,
+ * since Western acts often store a transliteration) → the artist's country, for countries whose acts
  * overwhelmingly sing in the local language. Anything weaker stays unqualified —
  * the conservative default is "leave the genre as is".
  *
@@ -359,9 +360,14 @@ export function albumLanguage(input: AlbumLanguageInput): AlbumLanguage {
   if (titleLang) return { lang: titleLang, source: 'title-language' };
   if (script) return { lang: script, source: 'script' };
 
-  // 3. Artist's native-script name (ko/ja only — the stored zh is unreliable).
+  // 3. Artist's native-script name (ko/ja only — the stored zh is unreliable),
+  // only when the country is unknown or agrees. Many Western acts carry a Korean
+  // or Japanese transliteration as their "native" name (Radiohead レディオヘッド,
+  // Eminem 에미넴: ~280 artists on 2026-12-24), so a known country wins.
   const nl = input.artistNativeLanguage?.trim().toLowerCase();
-  if (nl === 'ko' || nl === 'ja') return { lang: nl, source: 'artist-script' };
+  if ((nl === 'ko' || nl === 'ja') && (!country || COUNTRY_LANG.get(country) === nl)) {
+    return { lang: nl, source: 'artist-script' };
+  }
 
   // 4. Artist country — a non-English one outranks the weak tag hint (a
   // Brazilian act tagged "latin" is Portuguese, not Spanish).

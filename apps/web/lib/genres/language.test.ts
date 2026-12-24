@@ -102,6 +102,23 @@ describe('albumLanguage — evidence ladder', () => {
     expect(albumLanguage({ genres: ['rock'], artistNativeLanguage: 'ja' }).lang).toBe('ja');
   });
 
+  it('ignores a ko/ja name script when the artist country disagrees (stored transliterations)', () => {
+    // Radiohead レディオヘッド (GB), Lana Del Rey 라나 델 레이 (US): English acts.
+    const okc = { genres: ['alternative rock', 'art rock'], title: 'OK Computer', artistCountry: 'GB', artistNativeLanguage: 'ja' };
+    expect(albumLanguage(okc)).toEqual({ lang: 'en', source: 'country' });
+    expect(albumGenreLabels(okc.genres, albumLanguage(okc).lang).join(' ')).not.toMatch(/Japanese/);
+    expect(albumLanguage({ genres: ['pop'], artistCountry: 'US', artistNativeLanguage: 'ko' }).lang).toBe('en');
+    // Rammstein ラムシュタイン (DE): German acts stay unmarked without positive evidence.
+    expect(albumLanguage({ genres: ['metal'], artistCountry: 'DE', artistNativeLanguage: 'ja' }).lang).toBeNull();
+    // imase (JP) with a stored Korean name: Japanese, not Korean.
+    expect(albumLanguage({ genres: ['pop'], artistCountry: 'JP', artistNativeLanguage: 'ko' }).lang).toBe('ja');
+    // Agreeing country keeps the name-script source.
+    expect(albumLanguage({ genres: ['rock'], artistCountry: 'KR', artistNativeLanguage: 'ko' })).toEqual({
+      lang: 'ko',
+      source: 'artist-script',
+    });
+  });
+
   it('falls back to countries whose acts sing in the local language', () => {
     expect(albumLanguage({ genres: ['hip hop'], title: 'HUNNIT', artistCountry: 'KR' }).lang).toBe('ko');
     expect(albumLanguage({ genres: ['rock'], artistCountry: 'GB' }).lang).toBe('en');

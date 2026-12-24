@@ -34,19 +34,6 @@ export interface SimilarAlbum {
 
 export const SIMILAR_LIMIT = 8;
 
-/**
- * Many non-Asian artists carry a Japanese or Korean transliteration as name_native (Radiohead
- * "レディオヘッド", Lana Del Rey "라나 델 레이"), and the language ladder (lib/genres/language.ts,
- * step 3) trusts that script over the artist's country, so their albums read as J-Rock / K-Pop.
- * Here a native name only counts for an artist from Korea or Japan, or of unknown country.
- */
-function trustedNative(nameNative: string | null | undefined, country: string | null | undefined): string | null {
-  const c = country?.toUpperCase();
-  return !c || c === 'KR' || c === 'JP' ? nameNative ?? null : null;
-}
-const cleanRow = (row: CandidateRow): CandidateRow => row.artists
-  ? { ...row, artists: { ...row.artists, name_native: trustedNative(row.artists.name_native, row.artists.country) } }
-  : row;
 const ALBUM_WEIGHT = 0.7;
 
 export async function similarAlbums(db: SupabaseClient, releaseGroupId: string,
@@ -54,12 +41,11 @@ export async function similarAlbums(db: SupabaseClient, releaseGroupId: string,
   const { data: row, error } = await db.from('release_groups')
     .select(`${CAND_COLS}, ${ARTIST_JOIN}(${ARTIST_COLS})`).eq('id', releaseGroupId).maybeSingle();
   if (error) throw new Error(`[similarAlbums] album: ${error.message}`);
-  const album = row ? cleanRow(row as unknown as CandidateRow) : null;
+  const album = row as unknown as CandidateRow | null;
   if (!album?.primary_artist_id) return [];
   const artistId = album.primary_artist_id;
 
-  const [loaded] = await loadArtistInputs(db, [artistId], { embeddings: false });
-  const artist = loaded && { ...loaded, nameNative: trustedNative(loaded.nameNative, loaded.country) };
+  const [artist] = await loadArtistInputs(db, [artistId], { embeddings: false });
   const tags: Sparse = new Map();
   addInto(tags, candidateTagVector(album), ALBUM_WEIGHT);
   if (artist) addInto(tags, nodeTagVector(artist, nodeAlbums(artist, `a:${artistId}`)), 1 - ALBUM_WEIGHT);
@@ -78,8 +64,7 @@ export async function similarAlbums(db: SupabaseClient, releaseGroupId: string,
   const asian = (c: string | null | undefined) => c?.toUpperCase() === 'KR' || c?.toUpperCase() === 'JP';
   const seedAsian = asian(album.artists?.country);
   const candidates = pools.flat()
-    .filter(c => c.primary_artist_id !== artistId && (seedAsian || !asian(c.artists?.country)))
-    .map(cleanRow);
+    .filter(c => c.primary_artist_id !== artistId && (seedAsian || !asian(c.artists?.country)));
   return rankNearby({ query, candidates, ratedIds: new Set([releaseGroupId]), onMapArtists: new Set(), limit, labelLang: lang })
     .map(({ id, title, artist: name, year, coverUrl, tags: shared }) => ({ id, title, artist: name, year, coverUrl, tags: shared }));
 }
