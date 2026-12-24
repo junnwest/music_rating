@@ -553,6 +553,7 @@ const en = {
       discN: 'Disc {n}',
       rateTrack: 'Rate',
       ratingsReviews: 'Ratings & Reviews',
+      similarAlbums: 'Similar Albums',
       inPublicMixes: 'In Public Mixes',
     },
     artist: {

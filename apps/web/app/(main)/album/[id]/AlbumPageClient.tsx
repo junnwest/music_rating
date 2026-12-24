@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import {
@@ -89,7 +89,11 @@ function genreLangFromRow(rg: AlbumRow): string | null {
  * viewer's own data, mixes and fresh community numbers. Without it (fetch
  * failed on the server) the page loads everything itself, as before.
  */
-export default function AlbumPageClient({ initial }: { initial: AlbumInitial | null }) {
+export default function AlbumPageClient({ initial, similar = null }: {
+  initial: AlbumInitial | null;
+  /** "Similar Albums", rendered on the server (album/[id]/[lang]/SimilarAlbumsSlot.tsx). */
+  similar?: ReactNode;
+}) {
   const params = useParams<{ id: string }>();
   const releaseGroupId = params.id;
   const { t, lang } = useLanguage();
@@ -702,6 +706,8 @@ export default function AlbumPageClient({ initial }: { initial: AlbumInitial | n
             </div>
           </section>
         )}
+
+        {similar}
       </div>
 
     </div>

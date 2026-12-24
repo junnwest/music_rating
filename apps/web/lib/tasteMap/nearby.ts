@@ -124,9 +124,9 @@ export function artistIdOfKey(key: NodeKey): string {
 
 // ── small vector helpers (sparse, Map-based) ─────────────────────────────────
 
-type Sparse = Map<string, number>;
+export type Sparse = Map<string, number>;
 
-function unitSparse(v: Sparse): Sparse {
+export function unitSparse(v: Sparse): Sparse {
   let s = 0;
   for (const x of v.values()) s += x * x;
   const n = Math.sqrt(s);
@@ -144,7 +144,7 @@ function dotSparse(a: Sparse, b: Sparse): number {
   return s;
 }
 
-function addInto(into: Sparse, v: Sparse, w: number): void {
+export function addInto(into: Sparse, v: Sparse, w: number): void {
   for (const [k, x] of v) into.set(k, (into.get(k) ?? 0) + w * x);
 }
 
@@ -296,8 +296,8 @@ export function candidateTagVector(row: CandidateRow): Sparse {
   return unitSparse(v);
 }
 
-function tagLabel(qid: string): string {
-  return qualifiedInfo(qid)?.display.en ?? qid;
+function tagLabel(qid: string, lang: 'en' | 'ko' = 'en'): string {
+  return qualifiedInfo(qid)?.display[lang] ?? qid;
 }
 
 const LEVEL_RANK = { family: 0, genre: 1, subgenre: 2 } as const;
@@ -314,6 +314,8 @@ export interface RankArgs {
   /** Artist ids with ≥ 1 rated album (on the map): down-weighted. */
   onMapArtists: Set<string>;
   limit?: number;
+  /** Language of the `tags` labels (default English). */
+  labelLang?: 'en' | 'ko';
 }
 
 export interface RankedCandidate extends NearbyAlbum {
@@ -321,7 +323,7 @@ export interface RankedCandidate extends NearbyAlbum {
 }
 
 /** Pure ranking (see the file comment). Deterministic: ties break by prestige, then id. */
-export function rankNearby({ query, candidates, ratedIds, onMapArtists, limit = NEARBY_LIMIT }: RankArgs): RankedCandidate[] {
+export function rankNearby({ query, candidates, ratedIds, onMapArtists, limit = NEARBY_LIMIT, labelLang = 'en' }: RankArgs): RankedCandidate[] {
   const seen = new Set<string>();
   const usable = candidates.filter((r) => {
     if (seen.has(r.id)) return false;
@@ -380,7 +382,7 @@ export function rankNearby({ query, candidates, ratedIds, onMapArtists, limit = 
       .sort((a, b) => specificity(b.q) - specificity(a.q) || b.v - a.v || (a.q < b.q ? -1 : 1));
     const tags: string[] = [];
     for (const s of shared) {
-      const l = tagLabel(s.q);
+      const l = tagLabel(s.q, labelLang);
       if (!tags.includes(l) && tags.length < NAMED_TAGS) tags.push(l);
     }
     const parts = [near.length ? `near ${near.join(' · ')}` : '', tags.join(', ')].filter(Boolean);
@@ -427,10 +429,10 @@ export function tagPools(tags: Sparse): { lang: string | null; spellings: string
 
 // ── DB (the only impure part) ────────────────────────────────────────────────
 
-const CAND_COLS =
+export const CAND_COLS =
   'id, title, artist_display, cover_url, release_group_type, first_release_date, genres, title_language, prestige_score, primary_artist_id, is_official';
-const ARTIST_JOIN = 'artists!release_groups_primary_artist_id_fkey';
-const ARTIST_COLS = 'name, name_native, country, genre_evidence';
+export const ARTIST_JOIN = 'artists!release_groups_primary_artist_id_fkey';
+export const ARTIST_COLS = 'name, name_native, country, genre_evidence';
 const PAGE = 1000;
 
 /** Every album id the user rated and their primary artists (paged past PostgREST's 1000-row clamp). */
@@ -455,7 +457,7 @@ export async function loadRatedSets(db: SupabaseClient, userId: string): Promise
   return { ratedIds, onMapArtists };
 }
 
-async function graphPool(db: SupabaseClient, graph: Map<string, number>): Promise<CandidateRow[]> {
+export async function graphPool(db: SupabaseClient, graph: Map<string, number>): Promise<CandidateRow[]> {
   const ids = [...graph]
     .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
     .slice(0, GRAPH_ARTISTS)
@@ -477,7 +479,7 @@ async function graphPool(db: SupabaseClient, graph: Map<string, number>): Promis
   return (data ?? []) as unknown as CandidateRow[];
 }
 
-async function tagPool(db: SupabaseClient, pool: ReturnType<typeof tagPools>[number]): Promise<CandidateRow[]> {
+export async function tagPool(db: SupabaseClient, pool: ReturnType<typeof tagPools>[number]): Promise<CandidateRow[]> {
   const inner = pool.countries.length > 0 ? '!inner' : '';
   let q = db
     .from('release_groups')

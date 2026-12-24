@@ -1,3 +1,5 @@
+import { Suspense } from 'react';
+import SimilarAlbumsSlot from './SimilarAlbumsSlot';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import AlbumPageClient from '../AlbumPageClient';
@@ -89,7 +91,15 @@ export default async function AlbumPage({ params }: { params: Params }) {
   // Korean HTML for Korean visitors / crawlers; see ServerLanguage.
   return (
     <ServerLanguage lang={lang}>
-      <AlbumPageClient key={params.id} initial={initial} />
+      <AlbumPageClient
+        key={params.id}
+        initial={initial}
+        similar={initial ? (
+          <Suspense fallback={null}>
+            <SimilarAlbumsSlot id={params.id} lang={lang} />
+          </Suspense>
+        ) : null}
+      />
     </ServerLanguage>
   );
 }

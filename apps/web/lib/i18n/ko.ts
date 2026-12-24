@@ -555,6 +555,7 @@ const ko: Translations = {
       discN: '디스크 {n}',
       rateTrack: '평가',
       ratingsReviews: '평가 & 리뷰',
+      similarAlbums: '비슷한 앨범',
       inPublicMixes: '공개 믹스에 포함',
     },
     artist: {

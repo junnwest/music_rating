@@ -4,6 +4,13 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-24 (Mac, later) — Similar Albums on album pages (SEO).**
+- Search Console 7 days: impressions only for obscure titles ("blank & jones almost nothing" 79), 0 clicks. An unrated album page as Googlebot sees it: ~580 characters, nothing Discogs/Spotify don't have. Jun chose: unique content now, noindex empty pages after the 12-28 Pages report.
+- The score chart (`RatingHistogram`) already existed, so B became similar albums only. `lib/sj/similarAlbums.ts` reuses `nearby.ts` (exported `graphPool`/`tagPool`/vector helpers; `rankNearby` gained `labelLang`). No Jina: noisy on titles and seconds per lookup.
+- Bug found while testing: Western artists' `name_native` holds Japanese/Korean transliterations, and the language ladder trusts it over country, so OK Computer's neighbours were labelled "Japanese Alternative Rock" and Lana's "K-Pop". Worked around inside `similarAlbums` only; the album page's genre chips and the taste map still have it (flagged in README).
+- Also dropped Korean/Japanese acts from non-Korean/Japanese albums' lists (EXO and G-Dragon came in through the scene-less "electronic" tag).
+- Checked on 5 albums (IGOR → Frank Ocean/Kendrick/Mac Miller; OK Computer → Muse/Coldplay/Blur/Thom Yorke; NFR! → Florence/Lorde/folklore; NOWITZKI → Dok2/The Quiett/Epik High), ~2 s each. Local dev: section in the server HTML for `/album/<id>` and `/album/<id>/ko` (Korean labels), screenshots desktop + mobile. tsc, eslint, vitest 394 pass.
+
 **2026-12-24 (Mac) — Explore feed: no Korean posts for viewers who don't read Korean.**
 - Jun: a non-Korean visitor in the US sees a mostly Korean feed and will think the app isn't for them; they shouldn't see Korean at all, like Instagram reels by region. Live signed-out feed: 131 posts from 19 authors, 73 Korean, 12 reviews all in Korean, 0 English.
 - First pass was a soft re-rank (non-Korean albums up); Jun asked for a filter instead.
