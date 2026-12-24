@@ -4,6 +4,13 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-24 (Mac) — Explore feed: no Korean posts for viewers who don't read Korean.**
+- Jun: a non-Korean visitor in the US sees a mostly Korean feed and will think the app isn't for them; they shouldn't see Korean at all, like Instagram reels by region. Live signed-out feed: 131 posts from 19 authors, 73 Korean, 12 reviews all in Korean, 0 English.
+- First pass was a soft re-rank (non-Korean albums up); Jun asked for a filter instead.
+- New `lib/feed/locale.ts`: `viewerLocale()` (cookie, then any `ko` in Accept-Language, then `x-vercel-ip-country`), `isKoreanPost()` (Korean album = artist country KR or Hangul title/artist; or mostly-Hangul text; Mix = majority Korean albums or Korean caption), `hidesKorean()` (doesn't read Korean and hasn't rated 3+ Korean albums at 3.5+). `service.ts` filters before ranking, so filtered posts never enter the snapshot. Following untouched.
+- For the K-music fans who still see Korean posts, `localeFit` (readable text 1 / none 0.6 / Hangul 0, weight 0.30 centered on 0.5) ranks reviews they can read first and Hangul reviews rank as plain ratings. Korean readers get 0.5, so their scores are unchanged.
+- Dry run on the 131 live posts: Korean reader order identical to live; US English visitor 58 posts, 0 Korean. `FEED_VERSION` home-v6. `locale.test.ts` 13 tests, feed suite 33/33, tsc and eslint clean.
+
 **2026-12-15/16 (Windows) — Deezer gap fill imported other artists; lane paused and cleaned up.**
 
 - Overnight the `gaps` lane's Deezer step added 1,722 groups on 74 artists; 76 had a KR ISRC. Cause: `coverage.ts` proves the Deezer *page*, but generic-name pages merge several acts, and biggest-gap-first picks exactly those. The two dry-run artists (Uneducated Kid, Brother Su) were easy cases. `GAPS` and `GAPS_DEEZER` now default off in `pipeline.ts`.

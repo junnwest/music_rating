@@ -1,6 +1,6 @@
 import type { Candidate, FeedBucket, RankedRef } from './types';
 
-export const FEED_VERSION = 'home-v5';
+export const FEED_VERSION = 'home-v6';
 const clamp = (n: number) => Math.max(0, Math.min(1, Number.isFinite(n) ? n : 0));
 const buckets: FeedBucket[] = ['taste', 'adjacent', 'social', 'community', 'exploration'];
 const formats = ['review', 'mix', 'rating'] as const;
@@ -67,6 +67,13 @@ export function familiarity(c: Candidate): number {
  * (the same control that sets the bucket mix) decides the split, so a reader who has asked for
  * discovery still gets it and the setting keeps meaning what it says.
  */
+/**
+ * Centered on 0.5, so a Korean reader (always 0.5) scores exactly as before. It only spreads for a viewer
+ * who doesn't read Korean but likes Korean music (others get no Korean posts at all, lib/feed/locale.ts):
+ * +/-0.15, so a review they can read beats one they can't by more than the whole freshness term.
+ */
+const LOCALE_WEIGHT = 0.30;
+
 export function scoreCandidate(c: Candidate, now: number, adventurousness = 50): number {
   const timestamp = Date.parse(c.createdAt);
   const hours = Number.isFinite(timestamp) ? Math.max(0, (now - timestamp) / 3_600_000) : Infinity;
@@ -79,6 +86,7 @@ export function scoreCandidate(c: Candidate, now: number, adventurousness = 50):
   return 0.30 * clamp(c.relevance) + 0.22 * thoughtfulness(c.text, c.format)
     + famWeight * familiarity(c) + novWeight * novelty
     + 0.14 * clamp(c.authorAffinity) + 0.10 * freshness + 0.07 * clamp(c.response)
+    + LOCALE_WEIGHT * (clamp(c.localeFit ?? 0.5) - 0.5)
     - (c.seen ? 0.30 : 0);
 }
 

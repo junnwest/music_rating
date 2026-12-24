@@ -40,4 +40,6 @@ export interface Candidate {
   /** The viewer has rated one of this post's albums - they have their own opinion to compare. */
   rated: boolean;
   followed: boolean;
+  /** Region/language fit for this viewer, 0..1 with 0.5 neutral (lib/feed/locale.ts). Absent = 0.5. */
+  localeFit?: number;
 }

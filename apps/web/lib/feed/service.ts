@@ -4,6 +4,7 @@ import { cacheGet, cacheSet } from '../cache';
 import type { FeedItemRow, ReleaseGroupEmbed } from '../sj/data';
 import { buildFeedTaste, type TasteRating } from './taste';
 import { FEED_VERSION, rankExplore } from './ranking';
+import { hidesKorean, isKoreanPost, isMostlyHangul, KOREAN_READER, localeFit, type ViewerLocale } from './locale';
 import { entryAuthor, entryKey, entryTime, type Candidate, type FeedEntry, type FeedTab, type HomeFeedPage, type RankedRef } from './types';
 
 const PAGE_SIZE = 20;
@@ -117,7 +118,8 @@ async function social(db: SupabaseClient, entries: FeedEntry[], viewer: string |
   return { likes, comments, participants, likedKeys, affinity };
 }
 
-export async function homeFeed(db: SupabaseClient, viewer: string | null, tab: FeedTab, rawCursor: string | null): Promise<HomeFeedPage> {
+export async function homeFeed(db: SupabaseClient, viewer: string | null, tab: FeedTab, rawCursor: string | null,
+  locale: ViewerLocale = KOREAN_READER): Promise<HomeFeedPage> {
   const cursor = rawCursor ? decodeCursor(rawCursor) : null;
   const sessionId = cursor?.session ?? randomUUID();
   const snapshot = cursor ? await readSnapshot(sessionId, viewer) : { viewer, tab, createdAt: Date.now(), refs: [] } as Snapshot;
@@ -156,17 +158,31 @@ export async function homeFeed(db: SupabaseClient, viewer: string | null, tab: F
         viewer ? db.from('profiles').select('recommendation_adventurousness').eq('id', viewer).single() : Promise.resolve({ data: null, error: null }),
         viewer ? db.from('feed_impressions').select('post_key').eq('viewer_id', viewer).gte('created_at', new Date(Date.now() - 7 * 86400000).toISOString()).order('created_at', { ascending: false }).limit(1000) : Promise.resolve({ data: [], error: null }),
       ]);
-      const taste = buildFeedTaste(checked(ratingResult) as unknown as TasteRating[], snapshot.createdAt);
+      const ratingRows = checked(ratingResult) as unknown as TasteRating[];
+      const taste = buildFeedTaste(ratingRows, snapshot.createdAt);
       const profile = checked(profileResult) as { recommendation_adventurousness: number } | null;
       const seen = new Set<string>((checked(seenResult) as any[]).map(r => r.post_key));
       const refs = checked(await db.rpc('get_home_feed_candidates', { p_tab: tab, p_artists: taste.artistIds, p_genres: taste.genres, p_before: new Date(snapshot.createdAt).toISOString() })) as Ref[];
       const loaded = await loadEntries(db, refs.map(r => ({ key: `${r.kind}:${r.id}`, bucket: 'exploration' })), tab, viewer, blocked, dismissed);
+      // No Korean posts for a viewer who doesn't read Korean and hasn't shown they want Korean music
+      // (lib/feed/locale.ts). Done before ranking, so filtered posts never enter the snapshot.
+      if (hidesKorean(locale, ratingRows)) {
+        loaded.entries = loaded.entries.filter(entry => !isKoreanPost(
+          { text: entry.kind === 'mix' ? `${entry.post.caption ?? ''} ${entry.post.mixDescription ?? ''}` : entry.item.review_text ?? '',
+            albums: loaded.albums.get(entryKey(entry)) ?? [] }, entry.kind));
+      }
       const signals = await social(db, loaded.entries, viewer);
       const candidates: Candidate[] = loaded.entries.map(entry => {
         const key = entryKey(entry), author = entryAuthor(entry), albums = loaded.albums.get(key) ?? [];
+        const text = entry.kind === 'mix' ? `${entry.post.caption ?? ''} ${entry.post.mixDescription ?? ''}` : entry.item.review_text ?? '';
+        // A review the viewer can't read is, for them, a score with some text attached: rank it as a
+        // plain rating so the review quota and the thoughtfulness term don't pull it up.
+        const unreadable = !locale.readsKorean && isMostlyHangul(text);
+        const review = entry.kind === 'rating' && !!entry.item.review_text?.trim() && !unreadable;
         return { key, author, createdAt: entryTime(entry), albums,
-          format: entry.kind === 'mix' ? 'mix' : entry.item.review_text?.trim() ? 'review' : 'rating',
-          text: entry.kind === 'mix' ? `${entry.post.caption ?? ''} ${entry.post.mixDescription ?? ''}` : entry.item.review_text ?? '',
+          format: entry.kind === 'mix' ? 'mix' : review ? 'review' : 'rating',
+          text: unreadable ? '' : text,
+          localeFit: localeFit(locale, text),
           relevance: albums.length ? albums.reduce((sum, a) => sum + taste.score(a), 0) / albums.length : 0.5,
           authorAffinity: following.has(author) ? 1 : signals.affinity.get(author) ?? 0,
           // Cold-start bounded evidence; do not pretend raw counts are impression-normalized rates.
