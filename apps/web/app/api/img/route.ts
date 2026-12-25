@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 
 // Caching image proxy for release covers.
@@ -19,6 +20,70 @@ export const runtime = 'nodejs';
 // archive.org answers from icn1 too: verified 2026-10-11, 200s cold and 0.1s
 // edge HITs warm. (A `preferredRegion = 'iad1'` pin was tried and ignored.)
 export const maxDuration = 15;
+
+// Permanent copies (2026-12-24). The CDN cache above is not enough on its own: every Vercel
+// deployment gets a fresh cache key, so after each push (several a day) most covers were cold
+// again and took 2-4 s through archive.org. The first fetch of a cover now saves it in the public
+// Supabase Storage bucket `covers` (migration 20261224000000), and every later CDN miss reads that
+// copy (~0.1 s) instead of going back to archive.org. Keyed by a hash of the full source URL, so
+// each size (front-250, front-500) is its own object. Storage failures never fail a request: the
+// proxy just falls back to fetching the source as before.
+const STORE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const STORE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const BUCKET = 'covers';
+
+function storeKey(source: string): string {
+  const h = createHash('sha256').update(source).digest('hex');
+  return `${h.slice(0, 2)}/${h}`;
+}
+
+async function readStored(key: string): Promise<Response | null> {
+  if (!STORE_URL) return null;
+  try {
+    const res = await fetch(`${STORE_URL}/storage/v1/object/public/${BUCKET}/${key}`, {
+      cache: 'no-store', // never let Next's data cache remember a miss
+      signal: AbortSignal.timeout(2500),
+    });
+    if (res.ok && (res.headers.get('content-type') ?? '').startsWith('image/')) return res;
+  } catch {
+    /* fall through to the source */
+  }
+  return null;
+}
+
+async function saveStored(key: string, bytes: Uint8Array, contentType: string): Promise<void> {
+  if (!STORE_URL || !STORE_KEY) return;
+  try {
+    await fetch(`${STORE_URL}/storage/v1/object/${BUCKET}/${key}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${STORE_KEY}`,
+        apikey: STORE_KEY,
+        'Content-Type': contentType,
+        'Cache-Control': 'max-age=31536000',
+        'x-upsert': 'true',
+      },
+      body: bytes,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch {
+    /* the next CDN miss just fetches the source again */
+  }
+}
+
+function imageResponse(body: BodyInit | null, contentType: string, source: 'store' | 'origin'): Response {
+  // The image for a given URL never changes -> cache for a year, immutable.
+  // s-maxage caches at the Vercel edge; max-age caches on the client / URLCache.
+  return new Response(body, {
+    status: 200,
+    headers: {
+      'Content-Type': contentType,
+      'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
+      'X-Cover-Source': source,
+    },
+  });
+}
 
 // SSRF guard: only proxy the known cover-art image hosts.
 const ALLOWED = ['coverartarchive.org', 'archive.org', 'mzstatic.com', 'dzcdn.net', 'maniadb.com'];
@@ -44,6 +109,10 @@ export async function GET(request: NextRequest) {
   if (!schemeOk || !hostAllowed(u.hostname)) {
     return new Response('forbidden host', { status: 403 });
   }
+
+  const key = storeKey(u.toString());
+  const stored = await readStored(key);
+  if (stored) return imageResponse(stored.body, stored.headers.get('content-type') ?? 'image/jpeg', 'store');
 
   // CAA/archive.org fails transiently on cold requests (observed: first hit
   // 502s, the immediate retry returns the image) — retry twice with backoff,
@@ -92,13 +161,9 @@ export async function GET(request: NextRequest) {
     return new Response('not an image', { status: 415 });
   }
 
-  // The image for a given CAA URL never changes -> cache for a year, immutable.
-  // s-maxage caches at the Vercel edge; max-age caches on the client / URLCache.
-  return new Response(upstream.body, {
-    status: 200,
-    headers: {
-      'Content-Type': contentType,
-      'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
-    },
-  });
+  // Read it whole (covers are ~20-100 KB) so the same bytes can be saved and returned. Awaiting
+  // the save adds ~0.1-0.3 s, only on the first fetch of each cover ever.
+  const bytes = new Uint8Array(await upstream.arrayBuffer());
+  await saveStored(key, bytes, contentType);
+  return imageResponse(bytes, contentType, 'origin');
 }

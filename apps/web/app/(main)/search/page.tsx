@@ -14,6 +14,7 @@ import {
   User,
 } from 'lucide-react';
 import ArtistLink from '../../../components/sj/ArtistLink';
+import { avatarSrc } from '../../../components/sj/Avatar';
 import FlowerGlyph from '../../../components/sj/FlowerGlyph';
 import { useContextMenu, useContextMenuFor, openInNewTab } from '../../../components/sj/ContextMenu';
 import Cover from '../../../components/sj/Cover';
@@ -799,8 +800,9 @@ function UserRow({
         {u.avatar_url ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={u.avatar_url}
+            src={avatarSrc(u.avatar_url, 44)}
             alt=""
+            loading="lazy"
             className="w-11 h-11 rounded-full object-cover shrink-0"
           />
         ) : (

@@ -423,6 +423,7 @@ export default function AlbumPageClient({ initial, similar = null }: {
             <Cover
               url={release.coverUrl}
               thumb={false}
+              priority
               className="w-full h-full"
               rounded="rounded-2xl"
             />

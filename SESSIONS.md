@@ -4,6 +4,13 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-24 (Mac, evening) — Faster covers and avatars (web + iOS upload).**
+- Jun: web covers don't load instantly; the app is faster. Measured on production: HTML ~0.4 s, but the first cover request only started after hydration (~0.6–1 s), and cold CAA covers through `/api/img` took 2–4 s each (8/8 random ones MISS, ~40 ms once cached). Vercel keys its CDN cache per deployment, so every push emptied the cover cache. A cover cached 20 min earlier was a MISS again. Album page also loaded 2.2 MB + 360 KB reviewer avatars.
+- Why iOS feels faster: same proxy for first-time covers, but a memory + disk cache our deploys never clear, and it prefetches whole lists 8 at a time.
+- Fixes: `/api/img` saves covers in Supabase Storage bucket `covers` (migration `20261224000000`) and reads them on CDN misses; `Cover.tsx` renders the `<img>` in server HTML with native lazy loading and `priority` for the main album cover; avatars resized by Supabase (`avatarSrc`), iOS downsizes before upload.
+- Also answered: "load everything at once?" Standard practice is a page that looks complete at once without waiting for its slowest part: main content in the first HTML, coarse reveal groups, reserved space (no layout shift), no skeleton for <300 ms loads, fade images. Possible follow-up: audit album/artist pages for pop-in and layout shift.
+- Checked: locally 9/9 covers in HTML, avatars resized, proxy falls back with no bucket; Chrome album/artist/home all visible covers load, 0 broken; tsc, eslint, vitest 568, iOS simulator build pass.
+
 **2026-12-24 (Mac, later) — Korean pages link to Korean URLs (SEO).**
 - Album and artist links on `/ko` pages now go to `/ko` URLs (`langPath()`, `lib/i18n/paths.ts`, 5 link sites in AlbumPageClient, ArtistPageClient, SimilarAlbums). Uses `useLanguage().lang`, which is the page's language in the server HTML and the visitor's own after load, so English visitors keep plain URLs.
 - Checked locally (next dev): `/ko` album page 9/9 links `/ko`, English 0/9; artist page 93/93 vs 0/93. Chrome per visitor: en-US on `/ko` → 0/9, ko-KR on plain URL → 9/9. tsc, eslint, new `paths.test.ts` pass.

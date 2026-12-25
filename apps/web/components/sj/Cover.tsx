@@ -35,12 +35,15 @@ export default function Cover({
   className = '',
   rounded = 'rounded-[10px]',
   thumb = true,
+  priority = false,
 }: {
   url: string | null | undefined;
   alt?: string;
   className?: string;
   rounded?: string;
   thumb?: boolean;
+  /** The page's main cover (above the fold): load first instead of lazily. */
+  priority?: boolean;
 }) {
   // 0 = preferred source, 1 = direct fallback (CAA only), 2 = placeholder
   const [state, setState] = useState<{ forUrl: string | null | undefined; attempt: number }>({
@@ -53,43 +56,30 @@ export default function Cover({
   const setAttempt = (fn: (a: number) => number) =>
     setState((s) => ({ ...s, attempt: fn(s.attempt) }));
 
-  // Fetch starts once the cover is within ~1200px of the viewport, well
-  // ahead of a normal scroll reaching it, instead of the browser's native
-  // `loading="lazy"` (which only starts near/at the viewport edge and reads
-  // as a visible pop-in).
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [inView, setInView] = useState(false);
-  useEffect(() => {
-    if (inView) return;
-    const el = containerRef.current;
-    if (!el) return;
-    if (typeof IntersectionObserver === 'undefined') {
-      setInView(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          setInView(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: '1200px 0px' }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [inView]);
-
+  // Covers used to wait for an IntersectionObserver, so the server HTML had no <img> at all and
+  // no cover could start downloading until the JS bundle loaded and hydrated; even a cover already
+  // in the browser cache drew a blank box first on every page (measured 2026-12-24). The <img> is
+  // now in the HTML: the browser starts it with the page, and native lazy loading (Chrome starts
+  // 1250-2500px ahead of the viewport) keeps long lists from fetching everything at once.
   let src: string | null = null;
-  if (url && attempt < 2 && inView) {
+  if (url && attempt < 2) {
     const direct = thumb ? thumbnailUrl(url) : url;
     src =
       isCaa(url) && attempt === 0 ? `/api/img?url=${encodeURIComponent(direct)}` : direct;
   }
+  const onError = () => setAttempt((a) => (url && isCaa(url) && a === 0 ? 1 : 2));
+
+  // An image that failed before hydration fired its error event before React attached onError,
+  // so check once on mount (and after each src change) and run the fallback ladder ourselves.
+  const imgRef = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth === 0 && img.getAttribute('src')) onError();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [src]);
 
   return (
     <div
-      ref={containerRef}
       className={`relative overflow-hidden bg-divider shrink-0 ${rounded} ${className}`}
     >
       {!url ? (
@@ -100,9 +90,14 @@ export default function Cover({
         src && (
           // eslint-disable-next-line @next/next/no-img-element
           <img
+            ref={imgRef}
             src={src}
             alt={alt}
-            onError={() => setAttempt((a) => (url && isCaa(url) && a === 0 ? 1 : 2))}
+            loading={priority ? 'eager' : 'lazy'}
+            decoding="async"
+            // React 18 doesn't know fetchPriority yet; the lowercase attribute passes through.
+            {...(priority ? ({ fetchpriority: 'high' } as Record<string, string>) : {})}
+            onError={onError}
             className="absolute inset-0 h-full w-full object-cover"
           />
         )

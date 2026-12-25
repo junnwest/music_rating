@@ -185,7 +185,11 @@ struct EditProfileView: View {
         guard let item,
               let data = try? await item.loadTransferable(type: Data.self),
               let uiImage = UIImage(data: data) else { return }
-        pendingAvatarData  = uiImage.jpegData(compressionQuality: 0.8)
+        // Downsized to <= 600px before upload: the full photo made avatars 1-2 MB (one 2.2 MB)
+        // for circles drawn at 36-96pt, and every viewer downloaded all of it (2026-12-24).
+        // ImageCache.decode also applies the photo's EXIF orientation.
+        let small = ImageCache.decode(data) ?? uiImage
+        pendingAvatarData  = small.jpegData(compressionQuality: 0.8)
         pendingAvatarImage = Image(uiImage: uiImage)
     }
 
