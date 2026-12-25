@@ -8,6 +8,7 @@ import type {
 } from '../db/types';
 import type { FeedItemRow } from './data';
 import type { FeedTab, HomeFeedPage } from '../feed/types';
+import type { HomeModules } from '../feed/modules';
 import { supabase } from '../supabaseClient';
 
 export async function fetchHomeFeed(tab: FeedTab, cursor?: string): Promise<HomeFeedPage> {
@@ -19,6 +20,17 @@ export async function fetchHomeFeed(tab: FeedTab, cursor?: string): Promise<Home
   });
   if (!res.ok) throw new Error(`feed ${res.status}`);
   return await res.json() as HomeFeedPage;
+}
+
+/** Home's personal cards (/api/feed/home/modules). Signed-in only; throws on a non-OK response. */
+export async function fetchHomeModules(): Promise<HomeModules> {
+  const session = supabase ? (await supabase.auth.getSession()).data.session : null;
+  if (!session) throw new Error('modules: signed out');
+  const res = await fetch('/api/feed/home/modules', {
+    cache: 'no-store', headers: { Authorization: `Bearer ${session.access_token}` },
+  });
+  if (!res.ok) throw new Error(`modules ${res.status}`);
+  return await res.json() as HomeModules;
 }
 
 /**

@@ -4,6 +4,14 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-24 (Windows) — Web Home: 좋아한다면 and 들어보셨나요? cards.**
+- **Why:** with ~30 users the Explore feed is thin and every card looks the same. Jun picked these two from a mixed-feed mockup (`design/home-mixed-feed/index.html`, Windows only, not in git) because they need no community: they come from the viewer's own ratings and Listen Later.
+- **Server:** `lib/feed/modules.ts` + `GET /api/feed/home/modules` (signed in, service role like the taste map's nearby route, 30 req/min). If you like: seed pool = 12 most recent ≥ 4.0 album/EP ratings, one per artist, rotated by KST day; picks = `suggestNearby` on the seed's artist node (no new ranking code), minus the seed's artist and alternate versions (`NOT_A_PICK`: instrumentals, remixes, live…); needs ≥ 3 picks, tries 2 seeds, else null. Cached in Redis per user per day (6 h). Listened yet: default mix items ≥ 7 days old, unrated, oldest first, up to 5; read live. Each module fails on its own.
+- **Separate route on purpose:** iOS decodes `/api/feed/home` entries, so new entry kinds there would reach it before it knows them.
+- **Client:** `components/sj/HomeModules.tsx` (FeedCard's shell; rating via `AlbumRateButton`, so the RatingsStore updates everywhere), slotted in `HomePageClient` after posts 2 and 5 (or after the last post; above the empty state when there are no posts). Explore tab only. Hide (7 days) and snooze (21 days) live in localStorage.
+- **Checked:** read-only run against production for junnwest and zero across three days: seeds rotate (after the one-per-artist fix), picks fill, Listen Later finds one album each. `lib/feed/modules.test.ts` (5 pass). tsc shows no errors in changed files (the remaining ones are taste-map packages not installed on this PC: `umap-js`, `d3-contour`, `three`); eslint clean.
+- **Not checked:** the UI signed in in a browser.
+
 **2026-12-24 (Mac, evening) — Faster covers and avatars (web + iOS upload).**
 - Jun: web covers don't load instantly; the app is faster. Measured on production: HTML ~0.4 s, but the first cover request only started after hydration (~0.6–1 s), and cold CAA covers through `/api/img` took 2–4 s each (8/8 random ones MISS, ~40 ms once cached). Vercel keys its CDN cache per deployment, so every push emptied the cover cache. A cover cached 20 min earlier was a MISS again. Album page also loaded 2.2 MB + 360 KB reviewer avatars.
 - Why iOS feels faster: same proxy for first-time covers, but a memory + disk cache our deploys never clear, and it prefetches whole lists 8 at a time.

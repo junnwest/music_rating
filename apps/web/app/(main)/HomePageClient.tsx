@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ExternalLink, Flame, ListMusic, UserPlus } from 'lucide-react';
 import Avatar from '../../components/sj/Avatar';
@@ -17,7 +17,9 @@ import { useLanguage } from '../../lib/i18n';
 import type { FeedItemRow } from '../../lib/sj/data';
 import { entryKey, type FeedEntry, type FeedTab, type HomeFeedPage } from '../../lib/feed/types';
 import FeedImpression from '../../components/sj/FeedImpression';
-import { fetchHomeFeed, fetchChartsSummary } from '../../lib/sj/apiClient';
+import { fetchHomeFeed, fetchChartsSummary, fetchHomeModules } from '../../lib/sj/apiClient';
+import type { HomeModules } from '../../lib/feed/modules';
+import { IfYouLikeCard, RateLaterCard, hideModule, isModuleHidden, type ModuleKind } from '../../components/sj/HomeModules';
 import { markNotInterested } from '../../lib/sj/notInterested';
 import { displayName } from '../../lib/sj/display';
 import {
@@ -112,6 +114,27 @@ export default function HomePageClient() {
     else { setLoading(false); setLoadingMore(false); setLoadFailed(false); }
     return () => { currentGeneration.current++; };
   }, [ready, load, userId, tab]);
+
+  // Personal cards between Explore reviews (components/sj/HomeModules.tsx).
+  // Signed-in only; any failure just means no cards.
+  const [modules, setModules] = useState<HomeModules | null>(null);
+  const [hiddenModules, setHiddenModules] = useState<Set<ModuleKind>>(new Set());
+  const loadModules = useCallback(async () => {
+    if (!userId) { setModules(null); return; }
+    setHiddenModules(new Set((['ifYouLike', 'rateLater'] as ModuleKind[]).filter(isModuleHidden)));
+    try {
+      setModules(await fetchHomeModules());
+    } catch {
+      setModules(null);
+    }
+  }, [userId]);
+  useEffect(() => {
+    if (ready) void loadModules();
+  }, [ready, loadModules]);
+  function dismissModule(kind: ModuleKind) {
+    hideModule(kind);
+    setHiddenModules((prev) => new Set(prev).add(kind));
+  }
 
   async function loadMore() {
     const cursor = pages[tab]?.nextCursor;
@@ -215,6 +238,24 @@ export default function HomePageClient() {
         )
       : followingItems;
 
+  // Where the personal cards sit: If you like after the 2nd post, Listened
+  // yet? after the 5th (or after the last post on a short feed). Explore only.
+  const ifYouLikeCard =
+    tab === 'explore' && modules?.ifYouLike && !hiddenModules.has('ifYouLike') ? (
+      <IfYouLikeCard key="module:ifYouLike" data={modules.ifYouLike} onHide={() => dismissModule('ifYouLike')} />
+    ) : null;
+  const rateLaterCard =
+    tab === 'explore' && modules && modules.rateLater.length > 0 && !hiddenModules.has('rateLater') ? (
+      <RateLaterCard key="module:rateLater" items={modules.rateLater} onHide={() => dismissModule('rateLater')} />
+    ) : null;
+  const lastIndex = items.length - 1;
+  const modulesAfter = (i: number) => (
+    <>
+      {i === Math.min(1, lastIndex) && ifYouLikeCard}
+      {i === Math.min(4, lastIndex) && rateLaterCard}
+    </>
+  );
+
   return (
     <div className="mx-auto max-w-6xl px-4 md:px-6 py-5 flex gap-8">
       {/* ── Feed column ── */}
@@ -228,7 +269,7 @@ export default function HomePageClient() {
             value={tab}
             onChange={setTab}
           />
-          <button onClick={() => void load()} disabled={loading} className="text-xs text-muted hover:text-ink disabled:opacity-50">
+          <button onClick={() => { void load(); void loadModules(); }} disabled={loading} className="text-xs text-muted hover:text-ink disabled:opacity-50">
             {t('sj.home.refresh')}
           </button>
         </div>
@@ -247,6 +288,10 @@ export default function HomePageClient() {
             </button>
           </div>
         ) : items.length === 0 ? (
+          <>
+          {(ifYouLikeCard || rateLaterCard) && (
+            <div className="flex flex-col gap-2.5">{ifYouLikeCard}{rateLaterCard}</div>
+          )}
           <div className="py-24 flex flex-col items-center gap-4 text-center">
             <ListMusic size={40} className="text-divider" />
             <p className="text-[15px] text-muted max-w-[260px]">
@@ -268,10 +313,12 @@ export default function HomePageClient() {
               </button>
             )}
           </div>
+          </>
         ) : (
           <div className="flex flex-col gap-2.5 pb-10">
-            {items.map((entry) => (
-              <FeedImpression key={entryKey(entry)} postKey={entryKey(entry)} sessionId={postSessions[tab + ':' + entryKey(entry)]} enabled={!!userId}>
+            {items.map((entry, i) => (
+              <Fragment key={entryKey(entry)}>
+              <FeedImpression postKey={entryKey(entry)} sessionId={postSessions[tab + ':' + entryKey(entry)]} enabled={!!userId}>
               {entry.kind === 'mix' ? (
                 <MixPostCard
                   key={`mix:${entry.post.id}`}
@@ -302,6 +349,8 @@ export default function HomePageClient() {
                 />
               )}
               </FeedImpression>
+              {modulesAfter(i)}
+              </Fragment>
             ))}
           </div>
         )}
