@@ -4,6 +4,11 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-24 (Mac, later) — Korean pages link to Korean URLs (SEO).**
+- Album and artist links on `/ko` pages now go to `/ko` URLs (`langPath()`, `lib/i18n/paths.ts`, 5 link sites in AlbumPageClient, ArtistPageClient, SimilarAlbums). Uses `useLanguage().lang`, which is the page's language in the server HTML and the visitor's own after load, so English visitors keep plain URLs.
+- Checked locally (next dev): `/ko` album page 9/9 links `/ko`, English 0/9; artist page 93/93 vs 0/93. Chrome per visitor: en-US on `/ko` → 0/9, ko-KR on plain URL → 9/9. tsc, eslint, new `paths.test.ts` pass.
+- Seen, not touched: a dev-mode hydration warning on the album page's JSON-LD `<script>` tag (`type` differs server vs client). Already there before this change.
+
 **2026-12-24 (Mac, later) — Similar Albums on album pages (SEO).**
 - Search Console 7 days: impressions only for obscure titles ("blank & jones almost nothing" 79), 0 clicks. An unrated album page as Googlebot sees it: ~580 characters, nothing Discogs/Spotify don't have. Jun chose: unique content now, noindex empty pages after the 12-28 Pages report.
 - The score chart (`RatingHistogram`) already existed, so B became similar albums only. `lib/sj/similarAlbums.ts` reuses `nearby.ts` (exported `graphPool`/`tagPool`/vector helpers; `rankNearby` gained `labelLang`). No Jina: noisy on titles and seconds per lookup.

@@ -29,6 +29,7 @@ import { useRatings } from '../../../../components/sj/RatingsStore';
 import { supabase } from '../../../../lib/supabaseClient';
 import { albumCommunityScores } from '../../../../lib/sj/communityScores';
 import { useLanguage } from '../../../../lib/i18n';
+import { langPath } from '../../../../lib/i18n/paths';
 import { albumGenreLabels, albumLanguage } from '../../../../lib/genres/language';
 import {
   displayName,
@@ -451,7 +452,7 @@ export default function AlbumPageClient({ initial, similar = null }: {
                 credits.map((c) => (
                   <span key={c.position}>
                     <ArtistLink
-                      href={`/artist/${c.artist_id}`}
+                      href={langPath(`/artist/${c.artist_id}`, lang)}
                       className="text-accent hover:underline"
                     >
                       {c.credited_as}

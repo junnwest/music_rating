@@ -16,6 +16,7 @@ import { useRating, useRatings } from '../../../../components/sj/RatingsStore';
 import { supabase } from '../../../../lib/supabaseClient';
 import { albumCommunityScores } from '../../../../lib/sj/communityScores';
 import { useLanguage } from '../../../../lib/i18n';
+import { langPath } from '../../../../lib/i18n/paths';
 import {
   displayName,
   formatScore,
@@ -401,7 +402,7 @@ export default function ArtistPageClient({ initial }: { initial: ArtistInitial |
                 {songs.map((s) => (
                   <li key={s.id}>
                     <Link
-                      href={songHref(s.id, s.albumId)}
+                      href={langPath(songHref(s.id, s.albumId), lang)}
                       className="flex items-center gap-3 py-2.5 px-1 hover:bg-surface/70 rounded-lg transition"
                     >
                       <Cover url={s.albumCoverUrl} className="w-11 h-11" rounded="rounded-md" />
@@ -685,7 +686,7 @@ function ReleaseRow({
   myScore?: number;
   communityScore?: number;
 }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const title = displayName(r.title, r.titleNative);
   // Same precedence as AlbumRateButton (store first, page fetch as fallback), so
   // the chip and the flower never disagree and both update the moment you rate.
@@ -694,7 +695,7 @@ function ReleaseRow({
   return (
     <li>
       <Link
-        href={`/album/${r.id}`}
+        href={langPath(`/album/${r.id}`, lang)}
         className="group flex items-center gap-3 py-2.5 px-1 hover:bg-surface/70 rounded-lg transition"
       >
         <AlbumPeek
@@ -753,7 +754,7 @@ function ArtistStats({
   myRatings: Record<string, number>;
   communityAvg: number | null;
 }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
 
   if (allScores.length === 0 && Object.keys(myRatings).length === 0) {
     return <Empty label={t('sj.artist.noRatings')} />;
@@ -822,7 +823,7 @@ function ArtistStats({
             {top.map(({ release, score, count }, i) => (
               <li key={release.id}>
                 <Link
-                  href={`/album/${release.id}`}
+                  href={langPath(`/album/${release.id}`, lang)}
                   className="flex items-center gap-2.5 py-2 hover:bg-surface/70 rounded-lg px-1 transition"
                 >
                   <span className="w-5 text-[11px] font-bold text-muted">#{i + 1}</span>
