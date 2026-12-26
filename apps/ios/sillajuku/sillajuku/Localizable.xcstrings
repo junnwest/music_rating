@@ -59,12 +59,42 @@
         }
       }
     },
+    "Hide" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "숨기기"
+          }
+        }
+      }
+    },
+    "Listened yet?" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "들어보셨나요?"
+          }
+        }
+      }
+    },
     "No follow requests" : {
       "localizations" : {
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "팔로우 요청이 없어요"
+          }
+        }
+      }
+    },
+    "Similar albums" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "비슷한 앨범"
           }
         }
       }

@@ -172,6 +172,8 @@ enum FeedPost: Identifiable {
 class HomeViewModel {
     var exploreFeed:   [FeedPost] = []
     var followingFeed: [FeedPost] = []
+    /// Personal cards between Explore posts (HomeCards.swift).
+    let homeCards = HomeCardsModel()
 
     /// Drops a deleted own mix post from both feeds.
     func removeMixShare(id: UUID) {
@@ -219,6 +221,7 @@ class HomeViewModel {
             g.addTask { await self.loadExplore() }
             g.addTask { await self.loadFollowing() }
             g.addTask { await self.refreshNotificationBadge() }
+            g.addTask { await self.homeCards.load(userId: self.currentUserId) }
         }
     }
 
@@ -351,8 +354,10 @@ class HomeViewModel {
     }
 
     func refreshExplore() async {
+        async let cards: Void = homeCards.load(userId: currentUserId)
         await fetchHomePage(explore: true, append: false)
         await refreshNotificationBadge()
+        await cards
     }
 
     func loadExplore() async {
@@ -808,7 +813,7 @@ struct HomeView: View {
                         // 2026-11-06). A failed load stops there and shows
                         // Retry instead of retrying on every scroll.
                         let prefetchId = posts.count >= 3 ? posts[posts.count - 3].id : posts.last?.id
-                        ForEach(posts) { post in
+                        ForEach(Array(posts.enumerated()), id: \.element.id) { index, post in
                             postCard(post, isExplore: isExplore)
                                 .onScrollVisibilityChange(threshold: 0.5) { visible in
                                     viewModel.setVisible(post, explore: isExplore, visible: visible)
@@ -816,6 +821,9 @@ struct HomeView: View {
                                 .onAppear {
                                     if post.id == prefetchId { autoLoadMore(explore: isExplore) }
                                 }
+                            if isExplore {
+                                homeCards(after: index, lastIndex: posts.count - 1)
+                            }
                         }
                         if (isExplore ? viewModel.exploreCursor : viewModel.followingCursor) != nil {
                             if viewModel.feedErrors.contains(isExplore ? "explore" : "following") && !viewModel.loadingMore {
@@ -900,6 +908,14 @@ struct HomeView: View {
             onMyScoreChange: { viewModel.myScores[item.releases.id] = $0 },
             ratingStep: ratingStep
         )
+    }
+
+    // Own function for the same type-checker reason as postCard above.
+    private func homeCards(after index: Int, lastIndex: Int) -> some View {
+        ForEach(viewModel.homeCards.cards(after: index, lastIndex: lastIndex)) { card in
+            HomeCardView(card: card, ratingStep: ratingStep,
+                         onHide: { viewModel.homeCards.hide(card) })
+        }
     }
 
     private func mixShareCard(_ share: MixSharePost) -> some View {

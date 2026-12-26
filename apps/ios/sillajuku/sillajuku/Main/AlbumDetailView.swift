@@ -954,6 +954,8 @@ struct AlbumDetailView: View {
             }
         }
         .task { await viewModel.load(releaseGroupId: release.id) }
+        // Remembered on this device for Home's "Listened yet?" fallback (HomeCards.swift).
+        .onAppear { RecentlyOpened.record(release) }
         .task {
             credits = (try? await supabase
                 .rpc("get_release_group_credits", params: ["p_release_group_id": release.id.uuidString])

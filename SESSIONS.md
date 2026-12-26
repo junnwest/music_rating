@@ -4,6 +4,11 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-26 (Windows) — iOS Home cards (unbuilt).**
+- Port of the web cards: `Main/HomeCards.swift` (HomeModulesResponse/ModuleAlbum/NearbyPick decoders, `RecentlyOpened` in UserDefaults, `CardPlacement` = mulberry32 + slots + interleave, `HomeCardsModel`, card views in FeedCard's surface/corner/shadow). `HomeView`: `homeCards` on the view model, loaded in `load()` and `refreshExplore()`; cards placed after posts via an enumerated ForEach, Explore only. `AlbumDetailView.onAppear` records the open.
+- Differences from web: unrated check for opened albums is one `ratings` query at load (no app-wide ratings store), so a card rated in place stays until the next refresh; layout re-rolls per load/refresh rather than per page mount; no cards on an empty Explore feed.
+- Not compiled (no Swift toolchain on this PC). Build in Xcode before committing.
+
 **2026-12-26 (Windows) — Home cards: several per visit, trimmed.**
 - Jun: one card of each kind at fixed positions doesn't feel dynamic; remove the seed score line and 들어보셨나요?'s hint/date/아직 안 들음.
 - Server: `loadSimilar` replaces `loadIfYouLike` (4 seeds looked up in parallel, up to 3 cards, picks deduped across cards); Listen Later up to 8. Response field renamed so a stale client can't crash on the array. Cache key `home:modules:similar:v1`, empty results not cached.
