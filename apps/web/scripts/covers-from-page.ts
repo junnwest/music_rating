@@ -28,6 +28,7 @@ import { getDB, releaseGroupKey, type DB } from './itunes-ingest-core';
 import { artistAlbumsAll, albumTrackCount } from './deezer-client';
 import { albumKey, fetchDiscography } from './itunes-client';
 import { artworkUrl } from './itunes-ingest-core';
+import { searchAlbum as spSearchAlbum, ourCredit, SpotifyBlockedError } from './spotify-client';
 
 const norm = (s: string | null | undefined) => (s ?? '').toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '');
 const keysOf = (t: string | null | undefined) => (t ? [norm(albumKey(t)), releaseGroupKey(t)].filter(Boolean) : []);
@@ -38,9 +39,9 @@ const year = (d: string | null | undefined) => (d && /^\d{4}/.test(d) ? Number(d
 const exactDate = (d: string | null | undefined) => (d && d.length >= 10 && d.slice(5) !== '01-01' ? Date.parse(d) : NaN);
 
 /** One release on an artist page (Deezer or Apple), normalized. tracks() may cost a request. */
-export interface PageAlbum { src: 'deezer' | 'apple'; id: number; title: string; date: string | null; cover: string; tracks: () => Promise<number> }
+export interface PageAlbum { src: 'deezer' | 'apple' | 'spotify'; id: number | string; title: string; date: string | null; cover: string; tracks: () => Promise<number> }
 
-export interface CoverMatch { groupId: string; title: string; date: string | null; src?: string; dzId: number; dzTitle: string; dzDate: string | null; cover: string; rule: 'title' | 'date+tracks' }
+export interface CoverMatch { groupId: string; title: string; date: string | null; src?: string; dzId: number | string; dzTitle: string; dzDate: string | null; cover: string; rule: 'title' | 'date+tracks' | 'lastfm-exact' }
 
 interface Group { id: string; title: string; native_title: string | null; first_release_date: string | null; tracks: number }
 
@@ -103,9 +104,9 @@ export async function matchArtistCovers(albums: PageAlbum[], groups: Group[]): P
     } else if (hits.length) found.push({ groupId: g.id, title: g.title, date: g.first_release_date, dzId: -1, dzTitle: `AMBIGUOUS ×${covers.size}`, dzDate: null, cover: '', rule: hits[0].rule });
   }
   // One Deezer album claimed by two of our groups: keep neither (we can't tell which one it is).
-  const byAlbum = new Map<number, number>();
-  for (const m of found) if (m.dzId > 0) byAlbum.set(m.dzId, (byAlbum.get(m.dzId) ?? 0) + 1);
-  const matches = found.filter(m => m.dzId > 0 && byAlbum.get(m.dzId) === 1);
+  const byAlbum = new Map<number | string, number>();
+  for (const m of found) if (m.dzId !== -1) byAlbum.set(m.dzId, (byAlbum.get(m.dzId) ?? 0) + 1);
+  const matches = found.filter(m => m.dzId !== -1 && byAlbum.get(m.dzId) === 1);
   return { matches, ambiguous: found.length - matches.length, page: albums.length };
 }
 
@@ -115,6 +116,92 @@ async function coverlessGroups(db: DB, artistId: string): Promise<Group[]> {
   if (error) throw new Error(error.message);
   return (data ?? []).map((g: any) => ({ id: g.id, title: g.title, native_title: g.native_title, first_release_date: g.first_release_date,
     tracks: Math.max(0, ...((g.releases ?? []) as any[]).map(r => r.total_tracks ?? 0)) }));
+}
+
+// ── Fallback 1: Spotify search, one request per group ──────────────────────────────────────
+// First built on the artist's Spotify page, but /artists/{id}/albums answered 429 with Retry-After
+// 60814 s (12-26) while search kept working. So: search "album:<title> artist:<name>" and accept a
+// hit only when the title key is ours, a credited artist has our name exactly (ourCredit), the year
+// is within 1, track counts agree when both are known, and version words agree. A cover claimed by
+// two of our groups is dropped. The Spotify credentials are shared with the live site and the shared
+// 429 breaker lives in Upstash (over its limit since 12-15), so searches are capped per hour.
+let spotifyOff = false;
+const SPOTIFY_PER_HOUR = Number(process.env.COVERS_SPOTIFY_PER_HOUR ?? 120);
+let spotifyWindow = { start: 0, n: 0 };
+async function spotifyCovers(db: DB, artistId: string, groups: Group[]): Promise<{ matches: CoverMatch[]; ambiguous: number }> {
+  if (spotifyOff || !process.env.SPOTIFY_CLIENT_ID) return { matches: [], ambiguous: 0 };
+  const { data: a } = await db.from('artists').select('name, name_native').eq('id', artistId).maybeSingle();
+  if (!a?.name) return { matches: [], ambiguous: 0 };
+  const found: CoverMatch[] = [];
+  try {
+    for (const g of groups) {
+      if (Date.now() - spotifyWindow.start > 3_600_000) spotifyWindow = { start: Date.now(), n: 0 };
+      if (spotifyWindow.n >= SPOTIFY_PER_HOUR) break;
+      spotifyWindow.n++;
+      const hit = await spSearchAlbum(g.title, a.name);
+      if (!hit?.images?.length) continue;
+      const gKeys = new Set([...keysOf(g.title), ...keysOf(g.native_title)]);
+      if (!keysOf(hit.name).some(k => gKeys.has(k))) continue;
+      if (!ourCredit(hit.artists, [a.name, a.name_native])) continue;
+      const gy = year(g.first_release_date), hy = year(hit.release_date);
+      if (gy == null || hy == null || Math.abs(gy - hy) > 1) continue;
+      if (g.tracks > 0 && hit.total_tracks > 0 && g.tracks !== hit.total_tracks) continue;
+      if (!sameVersion(hit.name, g.title)) continue;
+      const cover = [...hit.images].sort((x, y) => y.width - x.width)[0].url;
+      found.push({ groupId: g.id, title: g.title, date: g.first_release_date, src: 'spotify', dzId: hit.id, dzTitle: hit.name, dzDate: hit.release_date, cover, rule: 'title' });
+    }
+  } catch (e) {
+    if (e instanceof SpotifyBlockedError) { spotifyOff = true; setTimeout(() => { spotifyOff = false; }, 2 * 3_600_000).unref?.(); }
+    else throw e;
+  }
+  const byCover = new Map<string, number>();
+  for (const m of found) byCover.set(m.cover, (byCover.get(m.cover) ?? 0) + 1);
+  const matches = found.filter(m => byCover.get(m.cover) === 1);
+  return { matches, ambiguous: found.length - matches.length };
+}
+
+// ── Fallback 2: Last.fm album.getInfo, exact ────────────────────────────────────────────────
+// Last.fm has no release dates and merges same-name artists, so: no autocorrect; the returned
+// album and artist names must equal ours (normalized); track counts must agree when both known;
+// generic titles ("Greatest Hits", "Best of") are skipped; the placeholder star is rejected and the
+// image must load; an image claimed by two of our groups is dropped.
+const LFM_PLACEHOLDER = '2a96cbd8b46e442fc41c2b86b821562f';
+const GENERIC_TITLE = /(best|hits|greatest|collection|anthology|essentials?|gold|platinum|complete|selected|works|singles|demo|untitled)/i;
+let lastfmBlockedUntil = 0;
+async function lastfmCovers(db: DB, artistId: string, groups: Group[]): Promise<{ matches: CoverMatch[]; ambiguous: number }> {
+  if (Date.now() < lastfmBlockedUntil) return { matches: [], ambiguous: 0 };
+  const { data: a } = await db.from('artists').select('name, name_native').eq('id', artistId).maybeSingle();
+  const names = [...new Set([a?.name, a?.name_native].filter(Boolean) as string[])];
+  const found: CoverMatch[] = [];
+  for (const g of groups) {
+    if (GENERIC_TITLE.test(g.title) || (norm(g.title).length < 4 && !/[가-힣]{2,}/.test(g.title))) continue;
+    const gKeys = new Set([...keysOf(g.title), ...keysOf(g.native_title)]);
+    for (const name of names) {
+      const u = new URL('https://ws.audioscrobbler.com/2.0/');
+      for (const [k, v] of Object.entries({ method: 'album.getInfo', artist: name, album: g.title, api_key: process.env.LASTFM_API_KEY!, format: 'json', autocorrect: '0' })) u.searchParams.set(k, v);
+      await new Promise(r => setTimeout(r, 260));
+      const res = await fetch(u, { signal: AbortSignal.timeout(15_000) }).catch(() => null);
+      if (res?.status === 429) { lastfmBlockedUntil = Date.now() + 15 * 60_000; return { matches: found, ambiguous: 0 }; }
+      const d: any = res ? await res.json().catch(() => null) : null;
+      // 12-26: error 33 "Pro Required": Last.fm now wants a paid subscription on the key's owner. Off until restart.
+      if (d?.error === 33 || d?.error === 26 || d?.error === 10) { lastfmBlockedUntil = Infinity; console.log(`  [covers] Last.fm off: ${d.message}`); return { matches: found, ambiguous: 0 }; }
+      const al = d?.album;
+      if (!al || !keysOf(al.name).some(k => gKeys.has(k)) || norm(al.artist) !== norm(name)) continue;
+      const tr = al.tracks?.track, lfTracks = Array.isArray(tr) ? tr.length : tr ? 1 : 0;
+      if (g.tracks > 0 && lfTracks > 0 && g.tracks !== lfTracks) continue;
+      const img = ['mega', 'extralarge', 'large'].map(sz => (al.image ?? []).find((i: any) => i.size === sz)?.['#text'] as string | undefined).find(x => x && !x.includes(LFM_PLACEHOLDER));
+      if (!img) continue;
+      const cover = img.replace('lastfm-img.freetls.fastly.net', 'lastfm.freetls.fastly.net');
+      const live = await fetch(cover, { method: 'HEAD', signal: AbortSignal.timeout(10_000) }).then(r => r.ok, () => false);
+      if (!live) continue;
+      found.push({ groupId: g.id, title: g.title, date: g.first_release_date, src: 'lastfm', dzId: al.url ?? cover, dzTitle: al.name + ' — ' + al.artist, dzDate: null, cover, rule: 'lastfm-exact' });
+      break;
+    }
+  }
+  const byCover = new Map<string, number>();
+  for (const m of found) byCover.set(m.cover, (byCover.get(m.cover) ?? 0) + 1);
+  const matches = found.filter(m => byCover.get(m.cover) === 1);
+  return { matches, ambiguous: found.length - matches.length };
 }
 
 /** Process one artist: match, and with write=true set the covers. */
@@ -134,6 +221,21 @@ export async function coversForArtist(db: DB, artistId: string, write: boolean):
     if (!left.length) break;
     const r = await matchArtistCovers(await p(), left);
     matches = matches.concat(r.matches); ambiguous += r.ambiguous;
+  }
+  // Fallbacks for what the Apple/Deezer pages did not match (12-26): a strict Spotify search,
+  // then an exact Last.fm lookup per group. COVERS_FALLBACKS=0 turns both off.
+  if (process.env.COVERS_FALLBACKS !== '0') {
+    let left = groups.filter(g => !matches.some(m => m.groupId === g.id));
+    if (left.length) {
+      const r = await spotifyCovers(db, artistId, left);
+      matches = matches.concat(r.matches); ambiguous += r.ambiguous;
+    }
+    left = groups.filter(g => !matches.some(m => m.groupId === g.id));
+    // OFF by default since 12-26: the key now gets error 33 (Last.fm Pro required). COVERS_LASTFM=1 to opt in.
+    if (left.length && process.env.COVERS_LASTFM === '1' && process.env.LASTFM_API_KEY) {
+      const r = await lastfmCovers(db, artistId, left);
+      matches = matches.concat(r.matches); ambiguous += r.ambiguous;
+    }
   }
   const writtenMatches: CoverMatch[] = [];
   if (write) for (const m of matches) {
