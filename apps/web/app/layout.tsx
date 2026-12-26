@@ -70,7 +70,13 @@ const organizationJsonLd = {
   logo: 'https://www.sillajuku.com/logo-flower.png',
   // Official channels. Naver Search Advisor's 연관 채널 only accepts a channel listed here, and
   // Google uses it for the Knowledge Panel. Add new accounts here before registering them there.
-  sameAs: ['https://www.instagram.com/sillajukukr/'],
+  // App Store + YouTube added 2026-12-26: those listings outranked the site for its own name, and
+  // sameAs is how Google learns they are the same brand.
+  sameAs: [
+    'https://www.instagram.com/sillajukukr/',
+    'https://apps.apple.com/app/id6785741603',
+    'https://www.youtube.com/@sillajuku-music',
+  ],
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

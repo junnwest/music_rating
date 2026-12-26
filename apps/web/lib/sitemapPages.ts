@@ -6,6 +6,7 @@
 //   0            static pages + artist slice 0
 //   1..N         album slices
 //   1001..1000+M artist slices 1..M
+//   999          featured albums (lib/seo/featuredAlbums.ts), listed FIRST (2026-12-26)
 //
 // Files are slices of the uuid keyspace, not row offsets (2026-11-16). Both tables use random
 // uuids, so N equal slices of the id space hold ~count/N rows each (±1% at these sizes). Each
@@ -22,6 +23,8 @@ const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 /** Average URLs per file; random-uuid slices vary by well under 1k, far below the 50k limit. */
 export const TARGET_PER_FILE = 40000;
 export const ARTIST_OVERFLOW_BASE = 1000;
+/** The priority file: most-rated + Silla-leaderboard albums, so Google crawls those before the long tail. */
+export const FEATURED_SITEMAP_ID = 999;
 export const ALBUM_COUNT_FALLBACK = 820000;
 export const ARTIST_COUNT_FALLBACK = 115000;
 
@@ -61,6 +64,7 @@ export async function sliceCounts(): Promise<{ albumSlices: number; artistSlices
 export async function sitemapIds(): Promise<number[]> {
   const { albumSlices, artistSlices } = await sliceCounts();
   return [
+    FEATURED_SITEMAP_ID,
     0,
     ...Array.from({ length: albumSlices }, (_, i) => i + 1),
     ...Array.from({ length: artistSlices - 1 }, (_, i) => ARTIST_OVERFLOW_BASE + i + 1),

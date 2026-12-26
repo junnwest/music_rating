@@ -4,6 +4,15 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-26 (Windows, later) — SEO: crawlable album links, priority sitemap, brand title.**
+- Jun: searching "nowitzki sillajuku" and "music rating sillajuku" returned Instagram reposts and the App Store, never the website. Checked as Googlebot: robots/sitemap/album page all fine (NOWITZKI page 200, canonical + hreflang, in sitemap 2). `site:` results showed the homepage indexed plus random long-tail albums only.
+- Root cause: homepage and /charts HTML had 0 `/album/` links (both client-rendered), so Google found albums only through the uuid-ordered sitemap and crawled a random sample.
+- `lib/seo/featuredAlbums.ts`: most-rated (`get_charts_most_rated`) + `get_silla_leaderboard` KR and global, deduped, Hangul names preferred, `unstable_cache` 6 h (throws on total failure so an empty list isn't cached). Link block: 100+100+100; sitemap: 1000 + 3 pages of each leaderboard (~836 URLs today, ~8 s uncached).
+- `components/seo/FeaturedAlbumLinks.tsx` (visible plain links, not crawler-only markup) on the homepage (60) and in the new `app/(main)/charts/layout.tsx` (300 cap, ~270 shown).
+- Sitemap id 999 (`FEATURED_SITEMAP_ID`) listed first by `sitemapIds()`, so robots.txt and `sitemap_index.xml` pick it up.
+- Homepage titles include 실라주쿠 (39/32 chars, inside Naver's 40). Organization `sameAs` + App Store + YouTube.
+- Verified on a local dev server: home 60, /charts and /charts/top-rated 270 album links, sitemap 999 has 836 URLs incl. NOWITZKI; tsc + eslint clean.
+
 **2026-12-26 (Mac, later) — iOS Taste pager rebuilt on native UIKit paging.**
 - Jun: "the scroll of taste feels awful" (picked: wrong speed/snap; chose a rebuild over another targeted fix). History read first: ~25 rounds tuned a custom `ScrollTargetBehavior` and a `decelerationRate` set by walking the view hierarchy, which on iOS 26 finds no `UIScrollView` (memory `sillajuku_scrollview_no_uiscrollview`), so that knob never did anything.
 - New `Components/VerticalPager.swift`: `UIViewControllerRepresentable` around a `UIScrollView` (`isPagingEnabled`, `contentInsetAdjustmentBehavior = .never`), one `UIHostingController` per page (`safeAreaRegions = []`; pages pad themselves as before). `VerticalPagerState` (@Observable) carries `currentPage`, set when a swipe is released; only `TastePagerChrome` (dots, Back to Top, haptic) reads it, so a page turn no longer re-renders every page mid-glide.

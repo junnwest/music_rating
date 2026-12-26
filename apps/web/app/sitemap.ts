@@ -1,5 +1,6 @@
 import type { MetadataRoute } from 'next';
-import { ARTIST_OVERFLOW_BASE, idsInSlice, sitemapIds, sliceCounts } from '../lib/sitemapPages';
+import { ARTIST_OVERFLOW_BASE, FEATURED_SITEMAP_ID, idsInSlice, sitemapIds, sliceCounts } from '../lib/sitemapPages';
+import { featuredAlbumsForSitemap } from '../lib/seo/featuredAlbums';
 
 // Companion to the robots.ts relaxation -- feeds Google the pages actually worth proactively
 // discovering, without inviting an immediate mass-crawl of the full catalog (the same "~2.3M
@@ -49,6 +50,12 @@ async function artistEntries(slice: number): Promise<MetadataRoute.Sitemap> {
 
 export default async function sitemap({ id: rawId }: { id: number | string }): Promise<MetadataRoute.Sitemap> {
   const id = Number(rawId);
+
+  // The priority file: albums people rate and search for, ahead of the uuid-ordered long tail.
+  if (id === FEATURED_SITEMAP_ID) {
+    const albums = await featuredAlbumsForSitemap();
+    return albums.map((a) => ({ url: `${BASE_URL}/album/${a.id}`, changeFrequency: 'daily', priority: 1 }));
+  }
 
   if (id === 0) {
     const staticEntries: MetadataRoute.Sitemap = STATIC_PATHS.map(({ path, priority }) => ({
