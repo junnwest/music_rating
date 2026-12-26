@@ -24,6 +24,7 @@
  *   npx tsx --env-file=.env.local scripts/kowiki-names.ts --limit=50            # dry run
  *   npx tsx --env-file=.env.local scripts/kowiki-names.ts --artist=Crush
  *   npx tsx --env-file=.env.local scripts/kowiki-names.ts --limit=50 --write
+ *   npx tsx --env-file=.env.local scripts/kowiki-names.ts --suspects            # re-check legal-name suspects (dry)
  *   npx tsx --env-file=.env.local scripts/kowiki-names.ts --wikidata            # Wikidata only, all (dry)
  *
  * FALLBACK. Artists with no Korean Wikipedia article are checked on Wikidata by MusicBrainz ID
@@ -84,7 +85,8 @@ export function parseIntro(title: string, pageid: number, first: string): Kowiki
   const legal: string[] = [];
   for (const re of [/본명\s*[:：]?\s*([^,，;()（）]+)/g, /한국명\s*[:：]?\s*([^,，;()（）]+)/g])
     for (const x of head.matchAll(re)) legal.push(x[1].trim());
-  const alias = first.match(/예명\s*['‘"“]([^'’"”]+)['’"”]/);
+  // Quoted (예명 '식케이') or bare before a bracket (복현은 예명 쿤디판다(Khundi Panda)로 …, missed until 12-26).
+  const alias = first.match(/예명\s*['‘"“]([^'’"”]+)['’"”]/) ?? first.match(/예명\s*([^\s'‘"“(（,，]{1,20})\s*[(（]/);
   const display = alias ? alias[1].trim() : lead;
   if (alias) legal.push(lead); // "권민식(…)은 예명 '식케이'…": the lead is the legal name
   return { pageid, title, lead, display, legal, first };
@@ -158,7 +160,7 @@ export async function kowikiQueue(db: DB, all = false): Promise<{ id: string; na
   return rows.filter(r => !/[가-힣]/.test(r.name) && (all || !(done[r.id] && Date.parse(done[r.id]) > cutoff)));
 }
 
-export async function kowikiSweep(db: DB, queue: { id: string; name: string; name_native: string | null }[], limit: number, write: boolean, log = (s: string) => console.log(s)) {
+export async function kowikiSweep(db: DB, queue: { id: string; name: string; name_native: string | null }[], limit: number, write: boolean, log = (s: string) => console.log(s), saveState = true) {
   const st = loadState();
   const t = { checked: 0, found: 0, set: 0, review: 0, ok: 0, wikidata: { looked: 0, found: 0, set: 0, review: 0, ok: 0 } };
   const misses: { id: string; name: string; name_native: string | null }[] = [];
@@ -183,7 +185,7 @@ export async function kowikiSweep(db: DB, queue: { id: string; name: string; nam
   // Fallback: no Korean Wikipedia article → Wikidata by MusicBrainz ID, batched.
   const w = misses.length ? await wikidataPass(db, misses, write, log) : null;
   if (w) { t.wikidata = w.counts; if (write) for (const id of w.done) st.done[id] = new Date().toISOString(); }
-  if (write) fs.writeFileSync(STATE, JSON.stringify(st));
+  if (write && saveState) fs.writeFileSync(STATE, JSON.stringify(st));
   return t;
 }
 
@@ -230,6 +232,14 @@ async function main() {
     const lim = Number(arg('--limit') ?? all.length);
     console.log(`wikidata over ${Math.min(lim, all.length)} of ${all.length}`);
     console.log((await wikidataPass(db, all.slice(0, lim), write))?.counts, write ? '' : '(dry run)');
+    return;
+  }
+  if (process.argv.includes('--suspects')) {
+    // One-off re-check after a parser fix: only artists whose Hangul name does not sound like the Latin
+    // one (where legal names hide), ignoring the 90-day state. Same strict write rule.
+    const sus = (await kowikiQueue(db, true)).filter(a => a.name_native && /[가-힣]/.test(a.name_native) && soundDistance(a.name, a.name_native) > 0.34);
+    console.log(`suspects ${sus.length}`);
+    console.log(await kowikiSweep(db, sus, Number(arg('--limit') ?? sus.length), write, undefined, false), write ? '' : '(dry run)');
     return;
   }
   const q = await kowikiQueue(db);
