@@ -23,6 +23,7 @@ Historical record of shipped features and session notes. Not needed at conversat
 - Pipeline had been off 12-18 03:40 → 12-23 17:15 and 12-24 02:37 → 14:04 (PC shut down from the Start menu). Task re-registered (admin) as S4U with boot + logon triggers; verified running in session 0. Restart now needs an admin shell (README).
 - `pipeline:verify` 6/7 (integrity = known set). Logged in PIPELINE_CHECKS, next due 12-31.
 - Covers: `scripts/covers-from-page.ts` (Apple + Deezer artist pages; title+year or date+tracks with singles guard). Two dry runs read by hand; 4 same-day-single misses fixed; 14 covers written incl. 박상철 빵빵. Not wired into the pipeline yet.
+- 12-25: 500-artist dry run (730 matches, 15%); hand review found 5 wrong date+tracks matches → numbers-must-agree + cross-script-only guards; 724 covers written via new `--apply` mode, exactly 6 skipped left null.
 - Lil Moshpit: name_native 이휘민 (ko) → null. Cause: Wikipedia redirect to his legal-name article. ~100–170 similar legal-name values found by a sound-distance scan; not touched.
 - Gaps rebuild: `coverage.ts` scoreArtist takes an optional PageView out-param; `scripts/gaps-attribution.ts` probe with tiers. Fixes during testing: page name counted as collaborator/label ("Lucia", "Noel"), polluted anchors, aggregator/distributor registrants.
 

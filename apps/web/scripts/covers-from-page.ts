@@ -58,6 +58,12 @@ export async function applePage(itunesArtistId: number): Promise<PageAlbum[]> {
     date: a.releaseDate ? a.releaseDate.slice(0, 10) : null, cover: artworkUrl(a.artworkUrl100!, 600), tracks: async () => a.trackCount ?? 0 }));
 }
 
+const CJK = /[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u4e00-\u9fff\uac00-\ud7af]/;
+const hasCJK = (t: string | null | undefined) => !!t && CJK.test(t);
+/** Numbers in a title, leading zeros dropped ("Datalog 01" = "Datalog 1"). */
+const nums = (t: string) => [...new Set((t.match(/\d+/g) ?? []).map(n => String(Number(n))))].sort().join(",");
+const sameNums = (x: string, y: string) => nums(x) === nums(y);
+
 export async function matchArtistCovers(albums: PageAlbum[], groups: Group[]): Promise<{ matches: CoverMatch[]; ambiguous: number; page: number }> {
   if (!albums.length) return { matches: [], ambiguous: 0, page: 0 };
   const found: CoverMatch[] = [];
@@ -76,7 +82,13 @@ export async function matchArtistCovers(albums: PageAlbum[], groups: Group[]): P
         // Without a shared word, only an album-length (8+) release dated within a day (빵빵 = Bang Bang, 22
         // tracks, same day). Misses at 4 tracks: Phantom Planet "Lonely Day" vs "California - EP", same day.
         const shared = [...words(a.title)].some(w => gw.has(w));
-        if (shared || (g.tracks >= 8 && Math.abs(gd - ad) <= DAY)) hits.push({ a, rule: 'date+tracks' });
+        // 2026-12-25 500-artist dry run: 5 of 73 date+tracks matches wrong. Numbers decide most of them
+        // (Bruckner Symphony 7 vs 3, Bach Gamut Vol. 2 vs 1, "Balansamba 2005" vs "Swingueira").
+        const numsOk = sameNums(a.title, g.title) || (g.native_title != null && sameNums(a.title, g.native_title));
+        // The no-shared-word path is only for titles in different scripts (빵빵 vs Bang Bang); same-script
+        // titles with no word in common were other albums (Lil' Flip "Young Bosses" vs "Welcome II Screwston").
+        const crossScript = hasCJK(a.title) !== (hasCJK(g.title) || hasCJK(g.native_title));
+        if (numsOk && (shared || (crossScript && g.tracks >= 8 && Math.abs(gd - ad) <= DAY))) hits.push({ a, rule: 'date+tracks' });
       }
     }
     const covers = new Set(hits.map(h => h.a.cover));
@@ -130,6 +142,22 @@ async function main() {
   const arg = (f: string) => process.argv.find(x => x.startsWith(`${f}=`))?.split('=').slice(1).join('=');
   const WRITE = process.argv.includes('--write');
   const db = getDB();
+  // --apply=<dry-run json> [--skip=groupId,...]: write exactly the reviewed matches, null-guarded, logged.
+  if (arg('--apply')) {
+    const skip = new Set((arg('--skip') ?? '').split(',').filter(Boolean));
+    const rows = JSON.parse(fs.readFileSync(arg('--apply')!, 'utf8')) as { matches: CoverMatch[] }[];
+    const log = arg('--log') ?? arg('--apply')!.replace(/\.json$/, '') + '-writes.jsonl';
+    let n = 0, w = 0;
+    for (const m of rows.flatMap(r => r.matches)) {
+      if (skip.has(m.groupId)) continue;
+      n++;
+      const { data, error } = await db.from('release_groups').update({ cover_url: m.cover }).eq('id', m.groupId).is('cover_url', null).select('id');
+      if (error) { console.error(m.groupId, error.message); continue; }
+      if (data?.length) { w++; fs.appendFileSync(log, JSON.stringify({ at: new Date().toISOString(), group: m.groupId, prev: null, cover: m.cover, src: m.src, rule: m.rule }) + '\n'); }
+    }
+    console.log(`apply: ${n} matches · written ${w} · skipped ${skip.size} · log ${log}`);
+    return;
+  }
   let ids: string[] = [];
   if (arg('--artist-id')) ids = [arg('--artist-id')!];
   else {
