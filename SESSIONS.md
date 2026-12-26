@@ -13,6 +13,12 @@ Historical record of shipped features and session notes. Not needed at conversat
 - The skeleton stays up until the badges and founding block have answered (max 1 s once the profile id is known), and now matches the real page's column width and block heights, so nothing shifts on swap. Re-loads after follow/unfollow/block no longer flash the skeleton.
 - Checked: tsc clean.
 
+**2026-12-26 (Mac) — Web shell: header and footer stop jumping.**
+- Header guessed "signed in" (empty avatar) then flipped to "Log in" for signed-out visitors. An inline `AUTH_HINT_SCRIPT` in AppShell marks `<html data-sj-auth="in|out">` from the saved supabase session in localStorage before first paint; until the session is known, CSS shows the matching control (sidebar rail and mobile header).
+- `<main>` is `md:min-h-screen`, so the footer no longer shows mid-screen while a page loads.
+- Root layout preloads `/logo-flower.svg` and `/icon-flower.svg` (CSS-mask glyphs that popped in late); `crossOrigin="anonymous"` on the logo `<img>`s so they reuse the preload.
+- Checked: tsc clean.
+
 **2026-12-26 (Windows) — iOS Home cards (unbuilt).**
 - Port of the web cards: `Main/HomeCards.swift` (HomeModulesResponse/ModuleAlbum/NearbyPick decoders, `RecentlyOpened` in UserDefaults, `CardPlacement` = mulberry32 + slots + interleave, `HomeCardsModel`, card views in FeedCard's surface/corner/shadow). `HomeView`: `homeCards` on the view model, loaded in `load()` and `refreshExplore()`; cards placed after posts via an enumerated ForEach, Explore only. `AlbumDetailView.onAppear` records the open.
 - Differences from web: unrated check for opened albums is one `ratings` query at load (no app-wide ratings store), so a card rated in place stays until the next refresh; layout re-rolls per load/refresh rather than per page mount; no cards on an empty Explore feed.

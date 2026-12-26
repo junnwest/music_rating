@@ -27,6 +27,12 @@ import { AvatarMenu, NotificationsBell } from './HeaderMenus';
  * search, notifications, avatar). The iOS bottom tab bar translates to the
  * sidebar on ≥md viewports and reappears as a bottom bar on small screens.
  */
+/** Runs before first paint: marks <html data-sj-auth="in|out"> by whether supabase-js has a saved
+ *  session in localStorage (key `sb-<project>-auth-token`), so the header can show the right
+ *  account control before the session is confirmed. */
+const AUTH_HINT_SCRIPT =
+  "try{document.documentElement.dataset.sjAuth=Object.keys(localStorage).some(function(k){return /^sb-.+-auth-token$/.test(k)})?'in':'out'}catch(e){}";
+
 export default function AppShell({ children }: { children: ReactNode }) {
   return (
     <SessionProvider>
@@ -97,13 +103,21 @@ function ShellInner({ children }: { children: ReactNode }) {
   const isActive = (path: string) =>
     path === '/' ? pathname === '/' : pathname.startsWith(path);
 
+  // The session is only known once JS runs, so the header used to guess "signed in" (an empty
+  // avatar circle) and then flip to "Log in" for everyone else. AUTH_HINT_SCRIPT marks <html>
+  // with whether a saved session exists before first paint; until the session is known, CSS
+  // shows the matching control from that hint (see `hintIn` and the Log in links).
+  const known = userId !== undefined;
+  const hintIn = known ? '' : 'hidden [html[data-sj-auth=in]_&]:contents';
+
   return (
     <div className="min-h-screen flex">
+      <script dangerouslySetInnerHTML={{ __html: AUTH_HINT_SCRIPT }} />
       {/* ── Sidebar (≥md) — App Store-style: logo, in-sidebar search, nav ── */}
       <aside className="hidden md:flex sticky top-0 h-screen w-[264px] shrink-0 flex-col border-r border-divider bg-page">
         <Link href="/" className="flex items-center gap-2.5 px-5 pt-5 pb-4">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/logo-flower.svg" alt="" className="w-7 h-7" />
+          <img src="/logo-flower.svg" crossOrigin="anonymous" alt="" className="w-7 h-7" />
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/logo-text.svg" alt="sillajuku" className="h-[15px] dark:invert" />
         </Link>
@@ -142,20 +156,21 @@ function ShellInner({ children }: { children: ReactNode }) {
           {/* Account rail — notifications + profile menu live here now that the
               desktop top bar is gone. */}
           <div className="mt-2 pt-2 border-t border-divider flex items-center gap-1">
-            {userId === null ? (
-              <Link
-                href="/login"
-                className="flex-1 flex items-center justify-center px-3 py-2.5 rounded-xl bg-accent text-white text-[14px] font-semibold hover:opacity-90 transition"
-              >
-                {t('sj.nav.logIn')}
-              </Link>
-            ) : (
-              <>
+            {userId !== null && (
+              <div className={hintIn || 'contents'}>
                 <div className="min-w-0 flex-1">
                   <AvatarMenu variant="sidebar" />
                 </div>
                 <NotificationsBell variant="sidebar" hasUnread={hasUnread} />
-              </>
+              </div>
+            )}
+            {userId !== null && known ? null : (
+              <Link
+                href="/login"
+                className={`${known ? 'flex' : 'hidden [html[data-sj-auth=out]_&]:flex'} flex-1 items-center justify-center px-3 py-2.5 rounded-xl bg-accent text-white text-[14px] font-semibold hover:opacity-90 transition`}
+              >
+                {t('sj.nav.logIn')}
+              </Link>
             )}
           </div>
         </div>
@@ -168,28 +183,33 @@ function ShellInner({ children }: { children: ReactNode }) {
         <header className="md:hidden sticky top-0 z-40 flex items-center gap-3 px-4 h-[56px] bg-page/90 backdrop-blur border-b border-divider">
           <Link href="/" className="flex items-center">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/logo-flower.svg" alt="sillajuku" className="w-7 h-7" />
+            <img src="/logo-flower.svg" crossOrigin="anonymous" alt="sillajuku" className="w-7 h-7" />
           </Link>
           <div className="flex-1 flex">
             <SearchOmnibox />
           </div>
           <div className="flex items-center gap-1.5">
             <NotificationsBell hasUnread={hasUnread} />
-            {userId === null ? (
+            {userId !== null && (
+              <div className={hintIn || 'contents'}>
+                <AvatarMenu />
+              </div>
+            )}
+            {userId !== null && known ? null : (
               <Link
                 href="/login"
-                className="px-3.5 py-1.5 rounded-[10px] bg-accent text-white text-[13px] font-semibold hover:opacity-90 transition"
+                className={`${known ? 'inline-block' : 'hidden [html[data-sj-auth=out]_&]:inline-block'} px-3.5 py-1.5 rounded-[10px] bg-accent text-white text-[13px] font-semibold hover:opacity-90 transition`}
               >
                 {t('sj.nav.logIn')}
               </Link>
-            ) : (
-              <AvatarMenu />
             )}
           </div>
         </header>
 
         {/* data-dock-main: the Mix Dock measures this page's container to push it only as far as needed. */}
-        <main data-dock-main className="flex-1 pb-20 md:pb-0">{children}</main>
+        {/* min-h-screen on desktop: while a page is still loading it is short, and the footer
+            showed mid-screen until the content pushed it down (a layout shift on every page). */}
+        <main data-dock-main className="flex-1 pb-20 md:pb-0 md:min-h-screen">{children}</main>
 
         <footer className="hidden md:flex items-center gap-4 px-6 py-5 border-t border-divider text-[12px] text-muted">
           <span className="inline-flex items-center gap-1.5">

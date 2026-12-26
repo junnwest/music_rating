@@ -1,6 +1,7 @@
 import './globals.css';
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import ReactDOM from 'react-dom';
 import { Plus_Jakarta_Sans } from 'next/font/google';
 import NextTopLoader from 'nextjs-toploader';
 import PostHogProvider from '../components/PostHogProvider';
@@ -73,6 +74,12 @@ const organizationJsonLd = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
+  // The flower glyphs (FlowerGlyph: logo, score flowers, footer) are CSS masks, which the browser
+  // only requests once it styles the element, after the scripts run, so they popped in late. Start
+  // both downloads with the page instead. Masks are fetched in CORS mode, hence crossOrigin: a
+  // preload only gets reused by a request made the same way (the logo <img>s in AppShell match it).
+  ReactDOM.preload('/logo-flower.svg', { as: 'image', type: 'image/svg+xml', crossOrigin: 'anonymous' });
+  ReactDOM.preload('/icon-flower.svg', { as: 'image', type: 'image/svg+xml', crossOrigin: 'anonymous' });
   return (
     <html lang="en" className={jakarta.variable} suppressHydrationWarning>
       <body className="bg-page text-ink font-sans">
