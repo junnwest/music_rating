@@ -69,7 +69,8 @@ export function parseIntro(title: string, pageid: number, first: string): Kowiki
   const m = first.match(/^([^(（]{1,40}?)\s*[(（]([^)）]*)[)）]/);
   if (!m) return null;
   // "엔시티드림은 (NCT DREAM) 대한민국의…": a topic particle before a spaced bracket is not part of the name.
-  const lead = (/\s$/.test(m[1]) ? m[1].trim().replace(/(은|는)$/, '') : m[1].trim());
+  const spaced = /\s[(（]/.test(first.slice(m[1].length, m[1].length + 3)) || /\s$/.test(m[1]);
+  const lead = spaced ? m[1].trim().replace(/(은|는)$/, '') : m[1].trim();
   // Not an act: an album/single article (《…》, "…") or a sentence ("D-DAY는 대한민국 래퍼 …").
   if (/^[《〈「『"“]/.test(lead) || /[은는이가]\s/.test(lead) || lead.split(/\s+/).length > 4) return null;
   // Legal-name markers are read from the whole opening, not just the first brackets: Tiger JK's
