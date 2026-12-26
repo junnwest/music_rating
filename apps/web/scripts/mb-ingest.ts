@@ -216,12 +216,26 @@ function padDate(d: string | null): string | null {
   return d;
 }
 
-function pickNative(detail: MbArtistDetail): string | null {
-  const cjk = detail.aliases.filter(a => a.locale && ['ko', 'ja', 'zh'].includes(a.locale.split('-')[0]));
+// A locale's alias is the artist's NATIVE name only when the artist is from that locale's country.
+// MB editors add primary ko/ja/zh aliases for foreign acts too, as transliterations: Pink Floyd's
+// primary ko alias is 핑크 플로이드, The Weeknd's ja one ザ・ウィークエンド, Perfume's zh one 电音香水.
+// healArtistNames (11-16) fills an empty name_native on every re-poll, so without this the 07-05
+// clean-up (fix-native-language-mistags.ts) was slowly undone (12-26: 42 Western acts back on 'ko').
+// No country on MB: keep the old behaviour (most of those rows are Korean acts with Latin names).
+const LOCALE_COUNTRIES: Record<string, string[]> = { ko: ['KR'], ja: ['JP'], zh: ['CN', 'TW', 'HK', 'MO', 'SG'] };
+export function localeFitsCountry(locale: string, country: string | null | undefined): boolean {
+  return !country || (LOCALE_COUNTRIES[locale]?.includes(country) ?? false);
+}
+
+export function pickNative(detail: Pick<MbArtistDetail, 'name' | 'aliases' | 'country'>): string | null {
+  const cjk = detail.aliases.filter(a => {
+    const loc = a.locale?.split(/[-_]/)[0]; // MB sends both ko and ko_KR (918 aliases); split('-') missed ko_KR
+    return !!loc && ['ko', 'ja', 'zh'].includes(loc) && localeFitsCountry(loc, detail.country);
+  });
   // Prefer a primary Korean alias specifically (this is a Korean-first product) before
   // falling back to a primary Japanese/Chinese one.
   const primary =
-    cjk.find(a => a.primary && a.locale?.split('-')[0] === 'ko') ??
+    cjk.find(a => a.primary && a.locale?.split(/[-_]/)[0] === 'ko') ??
     cjk.find(a => a.primary);
   if (primary) return primary.name;
   // No alias explicitly marked primary for a CJK locale — don't guess. MusicBrainz sometimes
