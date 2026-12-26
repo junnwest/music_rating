@@ -137,6 +137,97 @@ export interface ProfileRatingItem {
 
 type ProfileTab = 'rated' | 'lists' | 'stats';
 
+/** Longest the profile skeleton waits for its badges and founding block. */
+const EXTRAS_WAIT_MS = 1000;
+
+/** A profile's latest album and song ratings (60 each), as list rows. Starts
+ *  alongside get_follow_state in load() rather than after it. */
+async function loadRatingItems(
+  uid: string,
+): Promise<{ albumItems: ProfileRatingItem[]; songItems: ProfileRatingItem[] }> {
+  if (!supabase) return { albumItems: [], songItems: [] };
+  // Album ratings
+  const albumP = supabase
+    .from('ratings')
+    .select(`id, score, review_text, created_at, ${RG_EMBED_NATIVE}`)
+    .eq('user_id', uid)
+    .order('created_at', { ascending: false })
+    .limit(60);
+
+  // Song ratings (recordings + covers via canonical release)
+  const songP = (async (): Promise<ProfileRatingItem[]> => {
+    const { data: raw } = await supabase!
+      .from('track_ratings')
+      .select(
+        'id, recording_id, score, created_at, recordings(id, title, artist_display, primary_artist_id)',
+      )
+      .eq('user_id', uid)
+      .order('created_at', { ascending: false })
+      .limit(60);
+    const rows = (raw as any[] | null) ?? [];
+    if (rows.length === 0) return [];
+    const { data: coverRows } = await supabase!
+      .from('release_tracks')
+      .select(
+        'recording_id, releases(is_canonical, release_groups(id, title, artist_display, primary_artist_id, cover_url))',
+      )
+      .in('recording_id', rows.map((r) => r.recording_id));
+    const rgMap: Record<string, any> = {};
+    for (const row of (coverRows as any[] | null) ?? []) {
+      const rg = row.releases?.release_groups;
+      if (!rg) continue;
+      if (row.releases?.is_canonical || !rgMap[row.recording_id]) rgMap[row.recording_id] = rg;
+    }
+    return rows.map((r) => {
+      const rg = rgMap[r.recording_id];
+      return {
+        ratingId: r.id,
+        key: `s-${r.recording_id}`,
+        isSong: true,
+        recordingId: r.recording_id,
+        releaseGroupId: rg?.id ?? null,
+        title: r.recordings?.title ?? 'Unknown Track',
+        artistLine: `${rg?.title ?? ''} · ${rg?.artist_display ?? r.recordings?.artist_display ?? ''}`,
+        artistId: r.recordings?.primary_artist_id ?? rg?.primary_artist_id ?? null,
+        artistName: rg?.artist_display ?? r.recordings?.artist_display ?? '',
+        coverUrl: rg?.cover_url ?? null,
+        releaseType: null,
+        score: r.score,
+        reviewText: null,
+        createdAt: r.created_at,
+        releaseTitle: rg?.title ?? '',
+        releaseArtist: rg?.artist_display ?? '',
+      };
+    });
+  })();
+
+  const [{ data: albumRows }, songItems] = await Promise.all([albumP, songP]);
+
+  const albumItems: ProfileRatingItem[] = ((albumRows as any[] | null) ?? []).map((r) => {
+    const rg = r.release_groups;
+    return {
+      ratingId: r.id,
+      key: `a-${r.id}`,
+      isSong: false,
+      recordingId: null,
+      releaseGroupId: rg?.id ?? null,
+      title: rg ? displayName(rg.title, rg.native_title) : '',
+      artistLine: rg ? displayName(rg.artist_display, rg.artists?.name_native) : '',
+      artistId: rg?.primary_artist_id ?? null,
+      artistName: rg ? displayName(rg.artist_display, rg.artists?.name_native) : '',
+      coverUrl: rg?.cover_url ?? null,
+      releaseType: rg?.release_group_type ?? null,
+      score: r.score,
+      reviewText: r.review_text,
+      createdAt: r.created_at,
+      releaseTitle: rg?.title ?? '',
+      releaseArtist: rg?.artist_display ?? '',
+    };
+  });
+
+  return { albumItems, songItems };
+}
+
 /**
  * Profile — shared by the own-profile page and /profile/[username].
  * Mirrors iOS ProfileView (self) and UserProfileView (other): header stats,
@@ -210,6 +301,21 @@ export default function ProfileView({ username }: { username?: string }) {
   // number (migration 20260926000003), quest color, and which one posts show
   // (featured_badge, 20260928000002). Own query so a missing column can't break the profile.
   const [badgeFields, setBadgeFields] = useState<BadgeFields | null>(null);
+  // The badges and the founding block sit above the tabs, so arriving after the
+  // rest of the profile pushed everything below them down. The skeleton stays
+  // up until both have answered, or for at most EXTRAS_WAIT_MS once the profile
+  // id is known, so a slow lookup still can't hold the page.
+  const [badgesDoneFor, setBadgesDoneFor] = useState<string | null>(null);
+  const [foundingDoneFor, setFoundingDoneFor] = useState<string | null>(null);
+  const [extrasWaitOverFor, setExtrasWaitOverFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (!targetId) return;
+    const timer = setTimeout(() => setExtrasWaitOverFor(targetId), EXTRAS_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [targetId]);
+  const extrasReady =
+    !!targetId &&
+    (extrasWaitOverFor === targetId || (badgesDoneFor === targetId && foundingDoneFor === targetId));
   useEffect(() => {
     if (!supabase || !targetId) return;
     let cancelled = false;
@@ -218,9 +324,16 @@ export default function ProfileView({ username }: { username?: string }) {
       .select(BADGE_COLUMNS)
       .eq('id', targetId)
       .maybeSingle()
-      .then(({ data }) => {
-        if (!cancelled) setBadgeFields((data as BadgeFields | null) ?? null);
-      });
+      .then(
+        ({ data }) => {
+          if (cancelled) return;
+          setBadgeFields((data as BadgeFields | null) ?? null);
+          setBadgesDoneFor(targetId);
+        },
+        () => {
+          if (!cancelled) setBadgesDoneFor(targetId);
+        },
+      );
     return () => {
       cancelled = true;
     };
@@ -238,15 +351,19 @@ export default function ProfileView({ username }: { username?: string }) {
     if (!targetId) return;
     let cancelled = false;
     (async () => {
-      const [fm, total, page] = await Promise.all([
-        getFoundingMember(targetId),
-        countInvitees(targetId),
-        listInvitees(targetId, INVITEES_PAGE),
-      ]);
-      if (cancelled) return;
-      setFounding(fm);
-      setInviteesTotal(total);
-      setInvitees(page);
+      try {
+        const [fm, total, page] = await Promise.all([
+          getFoundingMember(targetId),
+          countInvitees(targetId),
+          listInvitees(targetId, INVITEES_PAGE),
+        ]);
+        if (cancelled) return;
+        setFounding(fm);
+        setInviteesTotal(total);
+        setInvitees(page);
+      } finally {
+        if (!cancelled) setFoundingDoneFor(targetId);
+      }
     })();
     return () => {
       cancelled = true;
@@ -270,9 +387,15 @@ export default function ProfileView({ username }: { username?: string }) {
     setPendingDelete(item);
   }, []);
 
+  // The skeleton is for the first load of a profile only: a re-load (after a
+  // follow/unfollow or block) keeps the page on screen instead of flashing it.
+  const loadedFor = useRef<string | null>(null);
+
   const load = useCallback(async () => {
     if (!supabase) return;
-    setLoading(true);
+    const loadKey = username ?? '@self';
+    if (loadedFor.current !== loadKey) setLoading(true);
+    loadedFor.current = loadKey;
 
     // Resolve target user
     let uid: string | null = null;
@@ -314,6 +437,21 @@ export default function ProfileView({ username }: { username?: string }) {
     }
     setTargetId(uid);
 
+    // Everything below depends only on uid, so it all starts at once instead of
+    // one round trip after another (the profile took ~2 s on a phone when these
+    // ran in sequence). The ratings queries run before we know whether the
+    // account is private; RLS hides a private account's rows anyway, and we
+    // drop them below when it can't be viewed.
+    const blockP =
+      !isSelf && myId
+        ? supabase.from('blocked_users').select('blocked_id').eq('blocker_id', myId).eq('blocked_id', uid)
+        : null;
+    const subP =
+      !isSelf && myId
+        ? supabase.from('activity_subscriptions').select('target_id').eq('subscriber_id', myId).eq('target_id', uid)
+        : null;
+    const ratingsP = loadRatingItems(uid);
+
     // Counts + follow relationship in one call (get_follow_state, migration
     // 20260926000000). Counts come from here rather than counting rows,
     // because a private account's rows are hidden from non-followers.
@@ -334,23 +472,10 @@ export default function ProfileView({ username }: { username?: string }) {
     setIsPrivate(!!fs?.is_private);
     setCanView(visible);
 
-    if (!isSelf && myId) {
-      const { data: blockRows } = await supabase
-        .from('blocked_users')
-        .select('blocked_id')
-        .eq('blocker_id', myId)
-        .eq('blocked_id', uid);
+    if (blockP && subP) {
+      const [{ data: blockRows }, { data: subRows }] = await Promise.all([blockP, subP]);
       setIsBlocked(((blockRows as any[] | null) ?? []).length > 0);
-      if (fs?.is_following) {
-        const { data: subRows } = await supabase
-          .from('activity_subscriptions')
-          .select('target_id')
-          .eq('subscriber_id', myId)
-          .eq('target_id', uid);
-        setNotifyPosts(((subRows as any[] | null) ?? []).length > 0);
-      } else {
-        setNotifyPosts(false);
-      }
+      setNotifyPosts(!!fs?.is_following && ((subRows as any[] | null) ?? []).length > 0);
     }
 
     if (!visible) {
@@ -359,84 +484,7 @@ export default function ProfileView({ username }: { username?: string }) {
       return;
     }
 
-    // Album ratings
-    const albumP = supabase
-      .from('ratings')
-      .select(`id, score, review_text, created_at, ${RG_EMBED_NATIVE}`)
-      .eq('user_id', uid)
-      .order('created_at', { ascending: false })
-      .limit(60);
-
-    // Song ratings (recordings + covers via canonical release)
-    const songP = (async (): Promise<ProfileRatingItem[]> => {
-      const { data: raw } = await supabase!
-        .from('track_ratings')
-        .select(
-          'id, recording_id, score, created_at, recordings(id, title, artist_display, primary_artist_id)',
-        )
-        .eq('user_id', uid)
-        .order('created_at', { ascending: false })
-        .limit(60);
-      const rows = (raw as any[] | null) ?? [];
-      if (rows.length === 0) return [];
-      const { data: coverRows } = await supabase!
-        .from('release_tracks')
-        .select(
-          'recording_id, releases(is_canonical, release_groups(id, title, artist_display, primary_artist_id, cover_url))',
-        )
-        .in('recording_id', rows.map((r) => r.recording_id));
-      const rgMap: Record<string, any> = {};
-      for (const row of (coverRows as any[] | null) ?? []) {
-        const rg = row.releases?.release_groups;
-        if (!rg) continue;
-        if (row.releases?.is_canonical || !rgMap[row.recording_id]) rgMap[row.recording_id] = rg;
-      }
-      return rows.map((r) => {
-        const rg = rgMap[r.recording_id];
-        return {
-          ratingId: r.id,
-          key: `s-${r.recording_id}`,
-          isSong: true,
-          recordingId: r.recording_id,
-          releaseGroupId: rg?.id ?? null,
-          title: r.recordings?.title ?? 'Unknown Track',
-          artistLine: `${rg?.title ?? ''} · ${rg?.artist_display ?? r.recordings?.artist_display ?? ''}`,
-          artistId: r.recordings?.primary_artist_id ?? rg?.primary_artist_id ?? null,
-          artistName: rg?.artist_display ?? r.recordings?.artist_display ?? '',
-          coverUrl: rg?.cover_url ?? null,
-          releaseType: null,
-          score: r.score,
-          reviewText: null,
-          createdAt: r.created_at,
-          releaseTitle: rg?.title ?? '',
-          releaseArtist: rg?.artist_display ?? '',
-        };
-      });
-    })();
-
-    const [{ data: albumRows }, songItems] = await Promise.all([albumP, songP]);
-
-    const albumItems: ProfileRatingItem[] = ((albumRows as any[] | null) ?? []).map((r) => {
-      const rg = r.release_groups;
-      return {
-        ratingId: r.id,
-        key: `a-${r.id}`,
-        isSong: false,
-        recordingId: null,
-        releaseGroupId: rg?.id ?? null,
-        title: rg ? displayName(rg.title, rg.native_title) : '',
-        artistLine: rg ? displayName(rg.artist_display, rg.artists?.name_native) : '',
-        artistId: rg?.primary_artist_id ?? null,
-        artistName: rg ? displayName(rg.artist_display, rg.artists?.name_native) : '',
-        coverUrl: rg?.cover_url ?? null,
-        releaseType: rg?.release_group_type ?? null,
-        score: r.score,
-        reviewText: r.review_text,
-        createdAt: r.created_at,
-        releaseTitle: rg?.title ?? '',
-        releaseArtist: rg?.artist_display ?? '',
-      };
-    });
+    const { albumItems, songItems } = await ratingsP;
 
     setItems([...albumItems, ...songItems]);
 
@@ -689,15 +737,19 @@ export default function ProfileView({ username }: { username?: string }) {
     );
   }
 
-  if (loading) {
+  // A private account the visitor can't see has no tabs below the header, so
+  // there is nothing for a late badge to push: show it as soon as it loads.
+  if (loading || (canView && targetId && !extrasReady)) {
+    // Same column, width and block heights as the real page below, so the
+    // swap from skeleton to profile doesn't move anything.
     return (
-      <div className="mx-auto max-w-5xl px-4 md:px-6 py-7">
+      <div className="mx-auto max-w-3xl px-4 md:px-6 py-7">
         <div className="flex items-center gap-6">
-          <Skeleton className="h-[76px] w-[76px] rounded-full bg-surface" />
-          <div className="flex-1 grid grid-cols-3 gap-2">
+          <Skeleton className="h-[76px] w-[76px] shrink-0 rounded-full bg-surface" />
+          <div className="flex-1 flex items-center gap-2">
             {Array.from({ length: 3 }, (_, i) => (
-              <div key={i} className="flex flex-col items-center gap-1.5">
-                <SkeletonLine w="w-8" h="h-4" />
+              <div key={i} className="flex-1 flex flex-col items-center justify-center gap-1.5 h-[43px]">
+                <SkeletonLine w="w-8" h="h-[18px]" />
                 <SkeletonLine w="w-12" h="h-2.5" />
               </div>
             ))}
@@ -707,7 +759,7 @@ export default function ProfileView({ username }: { username?: string }) {
           <SkeletonLine w="w-32" h="h-4" />
           <SkeletonLine w="w-24" h="h-2.5" />
         </div>
-        <div className="mt-6 border-b border-divider pb-3">
+        <div className="mt-6 border-b border-divider h-[45px] flex items-center">
           <SkeletonLine w="w-full" h="h-4" />
         </div>
         <SkeletonRows className="mt-4" count={6} />
