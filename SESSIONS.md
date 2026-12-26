@@ -4,6 +4,12 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-25 (Windows) — Home cards follow-up.**
+- 좋아한다면 → 비슷한 앨범 (Similar albums), Jun's call.
+- 들어보셨나요?: Jun didn't see it on junnwest although a read-only production run returned 『Up All Night』 (saved 09-26, unrated); cause not confirmed (likely below the fold after post 5, or hidden/snoozed on that browser). Moved to after post 3, Listen Later cutoff 7 → 3 days, and a per-device fallback: unrated albums opened 1 h–30 days ago (`lib/sj/recentlyOpened.ts`, recorded in `AlbumPageClient`; unrated check via RatingsStore). The card now always mounts for signed-in viewers and renders nothing without a candidate.
+- Only junnwest and zero had a due Listen Later album under the old rule.
+- Checked: tsc (no new errors), eslint, `lib/feed` tests (38 pass).
+
 **2026-12-24 (Windows) — Web Home: 좋아한다면 and 들어보셨나요? cards.**
 - **Why:** with ~30 users the Explore feed is thin and every card looks the same. Jun picked these two from a mixed-feed mockup (`design/home-mixed-feed/index.html`, Windows only, not in git) because they need no community: they come from the viewer's own ratings and Listen Later.
 - **Server:** `lib/feed/modules.ts` + `GET /api/feed/home/modules` (signed in, service role like the taste map's nearby route, 30 req/min). If you like: seed pool = 12 most recent ≥ 4.0 album/EP ratings, one per artist, rotated by KST day; picks = `suggestNearby` on the seed's artist node (no new ranking code), minus the seed's artist and alternate versions (`NOT_A_PICK`: instrumentals, remixes, live…); needs ≥ 3 picks, tries 2 seeds, else null. Cached in Redis per user per day (6 h). Listened yet: default mix items ≥ 7 days old, unrated, oldest first, up to 5; read live. Each module fails on its own.

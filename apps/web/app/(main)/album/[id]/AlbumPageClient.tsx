@@ -37,6 +37,7 @@ import {
   yearOf,
 } from '../../../../lib/sj/display';
 import type { SJRelease } from '../../../../lib/sj/data';
+import { recordAlbumOpen } from '../../../../lib/sj/recentlyOpened';
 import {
   loadAlbumTracks,
   loadMyTrackScores,
@@ -103,6 +104,10 @@ export default function AlbumPageClient({ initial, similar = null }: {
   const initialStats = initial ? communityStats(initial.scores) : null;
 
   const [release, setRelease] = useState<SJRelease | null>(initial ? releaseFromRow(initial.row) : null);
+  // Remembered on this device for Home's "Listened yet?" fallback.
+  useEffect(() => {
+    if (release) recordAlbumOpen(release);
+  }, [release?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const [genres, setGenres] = useState<string[]>((initial?.row.genres ?? []).slice(0, 4));
   // Album language (lib/genres/language.ts) — the broadest genre chip gets it in
   // front ("Japanese rock"); links keep the raw tag.

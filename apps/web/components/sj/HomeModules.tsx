@@ -9,6 +9,8 @@ import { useLanguage } from '../../lib/i18n';
 import { displayName } from '../../lib/sj/display';
 import type { IfYouLikeModule, ModuleAlbum, RateLaterItem } from '../../lib/feed/modules';
 import type { SJRelease } from '../../lib/sj/data';
+import { useRatings } from './RatingsStore';
+import { readRecentlyOpened } from '../../lib/sj/recentlyOpened';
 
 /**
  * The personal cards slotted between Home's Explore reviews (data:
@@ -17,7 +19,9 @@ import type { SJRelease } from '../../lib/sj/data';
  *
  * Dismissal is per device (localStorage, best effort): × hides that card type
  * for HIDE_DAYS; "Not yet" on Listened yet? snoozes that album for SNOOZE_DAYS
- * and moves to the next one. Storage failing (private mode) just means the
+ * and moves to the next one. With nothing due in Listen Later, Listened yet?
+ * falls back to an unrated album this device opened 1 h to 30 days ago
+ * (lib/sj/recentlyOpened.ts). Storage failing (private mode) just means the
  * card comes back next visit.
  */
 
@@ -26,6 +30,9 @@ const SNOOZE_KEY = 'sj-home-ratelater-snooze';
 const HIDE_DAYS = 7;
 const SNOOZE_DAYS = 21;
 const DAY = 86400_000;
+/** Fallback window; the minimum keeps the album just viewed from coming straight back. */
+const OPENED_MIN_AGE = 3600_000;
+const OPENED_MAX_AGE = 30 * DAY;
 
 export type ModuleKind = 'ifYouLike' | 'rateLater';
 
@@ -131,20 +138,39 @@ export function RateLaterCard({ items, onHide }: { items: RateLaterItem[]; onHid
   const { t } = useLanguage();
   const [snoozed, setSnoozed] = useState<Set<string>>(new Set());
   const [ratedId, setRatedId] = useState<string | null>(null);
-  // Read snoozes after mount (localStorage is client-only).
+  const [opened, setOpened] = useState<{ album: ModuleAlbum; at: number }[]>([]);
+  const { ready: ratingsReady, map: ratings } = useRatings();
+  // Read snoozes and recent opens after mount (localStorage is client-only).
   useEffect(() => {
     const now = Date.now();
     setSnoozed(new Set(Object.entries(readMap(SNOOZE_KEY)).filter(([, until]) => until > now).map(([id]) => id)));
+    setOpened(readRecentlyOpened().filter((e) => now - e.at >= OPENED_MIN_AGE && now - e.at <= OPENED_MAX_AGE));
   }, []);
 
-  const current = useMemo(
-    () => items.find((i) => i.album.id === ratedId) ?? items.find((i) => !snoozed.has(i.album.id)),
-    [items, snoozed, ratedId],
-  );
+  const current = useMemo(() => {
+    // Listen Later first (the server checked those are unrated), then this
+    // device's opens once the ratings store has loaded (their only unrated check).
+    const saved = items.map((i) => ({ album: i.album, at: new Date(i.addedAt).getTime(), from: 'saved' as const }));
+    const seen = new Set(saved.map((c) => c.album.id));
+    const recent = ratingsReady
+      ? opened.filter((o) => !seen.has(o.album.id)).map((o) => ({ ...o, from: 'opened' as const }))
+      : [];
+    const all = [...saved, ...recent];
+    return (
+      all.find((c) => c.album.id === ratedId) ??
+      all.find((c) => !snoozed.has(c.album.id) && typeof ratings.get(c.album.id) !== 'number')
+    );
+  }, [items, opened, snoozed, ratedId, ratings, ratingsReady]);
   if (!current) return null;
 
   const { album } = current;
-  const days = Math.max(1, Math.floor((Date.now() - new Date(current.addedAt).getTime()) / DAY));
+  const days = Math.floor((Date.now() - current.at) / DAY);
+  const when =
+    current.from === 'saved'
+      ? t('sj.home.rateLaterAdded').replace('{n}', String(Math.max(1, days)))
+      : days < 1
+        ? t('sj.home.rateLaterOpenedToday')
+        : t('sj.home.rateLaterOpened').replace('{n}', String(days));
   const rated = ratedId === album.id;
 
   function notYet() {
@@ -161,7 +187,7 @@ export function RateLaterCard({ items, onHide }: { items: RateLaterItem[]; onHid
         <Link href={`/album/${album.id}`} className="flex-1 min-w-0 group">
           <p className="text-[15px] font-bold text-ink truncate group-hover:underline">{displayName(album.title, album.titleNative)}</p>
           <p className="text-[13px] text-muted truncate">{displayName(album.artist, album.artistNative)}</p>
-          <p className="text-[12px] text-muted truncate">{t('sj.home.rateLaterAdded').replace('{n}', String(days))}</p>
+          <p className="text-[12px] text-muted truncate">{when}</p>
         </Link>
         <AlbumRateButton
           release={toRelease(album)}

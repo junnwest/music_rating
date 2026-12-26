@@ -55,7 +55,7 @@ const SEED_TRIES = 2;
 const IF_YOU_LIKE_LIMIT = 6;
 /** Fewer picks than this and the card isn't worth showing. */
 export const IF_YOU_LIKE_MIN = 3;
-export const REMIND_AFTER_DAYS = 7;
+export const REMIND_AFTER_DAYS = 3;
 /** Alternate versions aren't a first listen: "HAPPY END instrumentals", "… (Remixes)", "Live at …". */
 export const NOT_A_PICK = /\b(instrumentals?|inst\.?|remix(es)?|acapella|a cappella|karaoke)\b|^live (at|in)\b/i;
 const RATE_LATER_MAX = 5;

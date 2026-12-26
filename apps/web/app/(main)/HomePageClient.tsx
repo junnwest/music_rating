@@ -238,21 +238,22 @@ export default function HomePageClient() {
         )
       : followingItems;
 
-  // Where the personal cards sit: If you like after the 2nd post, Listened
-  // yet? after the 5th (or after the last post on a short feed). Explore only.
+  // Where the personal cards sit: Similar albums after the 2nd post, Listened
+  // yet? after the 3rd (or after the last post on a short feed). Explore only.
+  // RateLaterCard renders nothing when it has no album to ask about.
   const ifYouLikeCard =
     tab === 'explore' && modules?.ifYouLike && !hiddenModules.has('ifYouLike') ? (
       <IfYouLikeCard key="module:ifYouLike" data={modules.ifYouLike} onHide={() => dismissModule('ifYouLike')} />
     ) : null;
   const rateLaterCard =
-    tab === 'explore' && modules && modules.rateLater.length > 0 && !hiddenModules.has('rateLater') ? (
+    tab === 'explore' && modules && !hiddenModules.has('rateLater') ? (
       <RateLaterCard key="module:rateLater" items={modules.rateLater} onHide={() => dismissModule('rateLater')} />
     ) : null;
   const lastIndex = items.length - 1;
   const modulesAfter = (i: number) => (
     <>
       {i === Math.min(1, lastIndex) && ifYouLikeCard}
-      {i === Math.min(4, lastIndex) && rateLaterCard}
+      {i === Math.min(2, lastIndex) && rateLaterCard}
     </>
   );
 
