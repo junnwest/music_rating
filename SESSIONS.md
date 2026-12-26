@@ -17,7 +17,7 @@ Historical record of shipped features and session notes. Not needed at conversat
 **2026-12-26 (Mac) — Web shell: header and footer stop jumping.**
 - Header guessed "signed in" (empty avatar) then flipped to "Log in" for signed-out visitors. An inline `AUTH_HINT_SCRIPT` in AppShell marks `<html data-sj-auth="in|out">` from the saved supabase session in localStorage before first paint; until the session is known, CSS shows the matching control (sidebar rail and mobile header).
 - `<main>` is `md:min-h-screen`, so the footer no longer shows mid-screen while a page loads.
-- Root layout preloads `/logo-flower.svg` and `/icon-flower.svg` (CSS-mask glyphs that popped in late); `crossOrigin="anonymous"` on the logo `<img>`s so they reuse the preload.
+- Root layout preloads `/logo-flower.svg` and `/icon-flower.svg` (CSS-mask glyphs that popped in late). A follow-up took `crossOrigin="anonymous"` back off the logo `<img>`s; the preload is in CORS mode for the masks.
 - Checked: tsc clean.
 
 **2026-12-26 (Windows) — iOS Home cards (unbuilt).**

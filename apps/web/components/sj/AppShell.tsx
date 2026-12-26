@@ -117,7 +117,7 @@ function ShellInner({ children }: { children: ReactNode }) {
       <aside className="hidden md:flex sticky top-0 h-screen w-[264px] shrink-0 flex-col border-r border-divider bg-page">
         <Link href="/" className="flex items-center gap-2.5 px-5 pt-5 pb-4">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/logo-flower.svg" crossOrigin="anonymous" alt="" className="w-7 h-7" />
+          <img src="/logo-flower.svg" alt="" className="w-7 h-7" />
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/logo-text.svg" alt="sillajuku" className="h-[15px] dark:invert" />
         </Link>
@@ -183,7 +183,7 @@ function ShellInner({ children }: { children: ReactNode }) {
         <header className="md:hidden sticky top-0 z-40 flex items-center gap-3 px-4 h-[56px] bg-page/90 backdrop-blur border-b border-divider">
           <Link href="/" className="flex items-center">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/logo-flower.svg" crossOrigin="anonymous" alt="sillajuku" className="w-7 h-7" />
+            <img src="/logo-flower.svg" alt="sillajuku" className="w-7 h-7" />
           </Link>
           <div className="flex-1 flex">
             <SearchOmnibox />

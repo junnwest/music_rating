@@ -77,7 +77,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   // The flower glyphs (FlowerGlyph: logo, score flowers, footer) are CSS masks, which the browser
   // only requests once it styles the element, after the scripts run, so they popped in late. Start
   // both downloads with the page instead. Masks are fetched in CORS mode, hence crossOrigin: a
-  // preload only gets reused by a request made the same way (the logo <img>s in AppShell match it).
+  // preload only gets reused by a request made the same way.
   ReactDOM.preload('/logo-flower.svg', { as: 'image', type: 'image/svg+xml', crossOrigin: 'anonymous' });
   ReactDOM.preload('/icon-flower.svg', { as: 'image', type: 'image/svg+xml', crossOrigin: 'anonymous' });
   return (
