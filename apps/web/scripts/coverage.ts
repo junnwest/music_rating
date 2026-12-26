@@ -53,7 +53,10 @@ async function heldGroups(db: DB, artistId: string) {
   return [...byId.values()];
 }
 
-export async function scoreArtist(db: DB, artistId: string): Promise<CoverageRow> {
+/** Optional out-param: the proven page split into held (anchors) and missing, for per-release checks. */
+export interface PageView { anchors: DzAlbum[]; missing: DzAlbum[]; artistName: string; nameNative: string | null }
+
+export async function scoreArtist(db: DB, artistId: string, view?: Partial<PageView>): Promise<CoverageRow> {
   const at = new Date().toISOString();
   const base: CoverageRow = { artist_id: artistId, status: 'no-base', deezer_artist_id: null, streaming_count: null, held_count: null,
     missing_count: null, missing_singles: null, gap_score: null, missing: null, checked_at: at, korean: false };
@@ -113,6 +116,7 @@ export async function scoreArtist(db: DB, artistId: string): Promise<CoverageRow
     if (!Number.isNaN(d) && heldDates.some(h => Math.abs(h - d) <= DAY)) return false;
     return true;
   });
+  if (view) { const m = new Set(missing.map(x => x.id)); view.anchors = counted.filter(x => !m.has(x.id)); view.missing = missing; view.artistName = a.name; view.nameNative = a.name_native ?? null; }
   const singles = missing.filter(x => x.recordType === 'single').length;
   const albums = missing.length - singles;
   // A big claim needs evidence in proportion. A Deezer page mixing same-name acts passes on a shared

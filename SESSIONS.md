@@ -12,6 +12,14 @@ Historical record of shipped features and session notes. Not needed at conversat
 - **Checked:** read-only run against production for junnwest and zero across three days: seeds rotate (after the one-per-artist fix), picks fill, Listen Later finds one album each. `lib/feed/modules.test.ts` (5 pass). tsc shows no errors in changed files (the remaining ones are taste-map packages not installed on this PC: `umap-js`, `d3-contour`, `three`); eslint clean.
 - **Not checked:** the UI signed in in a browser.
 
+**2026-12-24 (Windows) — S4U task, covers from artist pages, legal-name Korean names, gaps attribution probe.**
+
+- Pipeline had been off 12-18 03:40 → 12-23 17:15 and 12-24 02:37 → 14:04 (PC shut down from the Start menu). Task re-registered (admin) as S4U with boot + logon triggers; verified running in session 0. Restart now needs an admin shell (README).
+- `pipeline:verify` 6/7 (integrity = known set). Logged in PIPELINE_CHECKS, next due 12-31.
+- Covers: `scripts/covers-from-page.ts` (Apple + Deezer artist pages; title+year or date+tracks with singles guard). Two dry runs read by hand; 4 same-day-single misses fixed; 14 covers written incl. 박상철 빵빵. Not wired into the pipeline yet.
+- Lil Moshpit: name_native 이휘민 (ko) → null. Cause: Wikipedia redirect to his legal-name article. ~100–170 similar legal-name values found by a sound-distance scan; not touched.
+- Gaps rebuild: `coverage.ts` scoreArtist takes an optional PageView out-param; `scripts/gaps-attribution.ts` probe with tiers. Fixes during testing: page name counted as collaborator/label ("Lucia", "Noel"), polluted anchors, aggregator/distributor registrants.
+
 **2026-12-24 (Mac, evening) — Faster covers and avatars (web + iOS upload).**
 - Jun: web covers don't load instantly; the app is faster. Measured on production: HTML ~0.4 s, but the first cover request only started after hydration (~0.6–1 s), and cold CAA covers through `/api/img` took 2–4 s each (8/8 random ones MISS, ~40 ms once cached). Vercel keys its CDN cache per deployment, so every push emptied the cover cache. A cover cached 20 min earlier was a MISS again. Album page also loaded 2.2 MB + 360 KB reviewer avatars.
 - Why iOS feels faster: same proxy for first-time covers, but a memory + disk cache our deploys never clear, and it prefetches whole lists 8 at a time.

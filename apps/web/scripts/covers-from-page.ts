@@ -1,0 +1,162 @@
+/**
+ * Fill missing covers from the artist's own Deezer page.
+ *
+ * WHY (2026-12-24). 114,112 groups had no cover; 89,916 had never been looked at, because the
+ * GAPFILL lane checks 25 groups per 30 min (~1,200/day) and only searches iTunes by title + artist
+ * name. Reported case: 박상철 "빵빵" (2010). Deezer has it, as "Bang Bang" by "Park Sang Chul":
+ * a translated title and a different romanization, so every name-based search misses it. But
+ * 88% of the coverless groups (100,577) belong to an artist whose Deezer page we already hold
+ * (artist_external_ids, mostly proven by coverage.ts), and one page fetch serves all of that
+ * artist's groups.
+ *
+ * Matching on the page, per group (either is enough):
+ *   A. same title key AND release year within 1 (a same-name act sharing a merged page rarely
+ *      has the same title in the same year);
+ *   B. release date within 3 days AND the same track count (language-independent: catches
+ *      빵빵 = Bang Bang, 2010-01-07, 22 tracks).
+ * A Deezer album matching two of our groups, or a group matching two different albums with
+ * different covers, is skipped as ambiguous.
+ *
+ * Dry run by default. --write updates cover_url, guarded `.is('cover_url', null)`.
+ *   npx tsx --env-file=.env.local scripts/covers-from-page.ts --artists=50          # dry run
+ *   npx tsx --env-file=.env.local scripts/covers-from-page.ts --artist-id=<uuid>
+ *   npx tsx --env-file=.env.local scripts/covers-from-page.ts --artists=50 --write
+ */
+import * as fs from 'node:fs';
+import { getDB, releaseGroupKey, type DB } from './itunes-ingest-core';
+import { artistAlbumsAll, albumTrackCount } from './deezer-client';
+import { albumKey, fetchDiscography } from './itunes-client';
+import { artworkUrl } from './itunes-ingest-core';
+
+const norm = (s: string | null | undefined) => (s ?? '').toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '');
+const keysOf = (t: string | null | undefined) => (t ? [norm(albumKey(t)), releaseGroupKey(t)].filter(Boolean) : []);
+const DAY = 86_400_000;
+// Words of 3+ letters, accents stripped (Dúlamán = Dulaman), for the singles title check.
+const words = (t: string | null | undefined) => new Set((t ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 3 || /[가-힣]{2,}/.test(w)));
+const year = (d: string | null | undefined) => (d && /^\d{4}/.test(d) ? Number(d.slice(0, 4)) : null);
+const exactDate = (d: string | null | undefined) => (d && d.length >= 10 && d.slice(5) !== '01-01' ? Date.parse(d) : NaN);
+
+/** One release on an artist page (Deezer or Apple), normalized. tracks() may cost a request. */
+export interface PageAlbum { src: 'deezer' | 'apple'; id: number; title: string; date: string | null; cover: string; tracks: () => Promise<number> }
+
+export interface CoverMatch { groupId: string; title: string; date: string | null; src?: string; dzId: number; dzTitle: string; dzDate: string | null; cover: string; rule: 'title' | 'date+tracks' }
+
+interface Group { id: string; title: string; native_title: string | null; first_release_date: string | null; tracks: number }
+
+/** Match one artist's coverless groups against their Deezer page. Read-only. */
+export async function deezerPage(deezerId: number): Promise<PageAlbum[]> {
+  const page = await artistAlbumsAll(deezerId);
+  return (page?.albums ?? []).filter(a => a.cover).map(a => {
+    let n: number | null = a.nbTracks || null;
+    return { src: 'deezer' as const, id: a.id, title: a.title, date: a.releaseDate, cover: a.cover!, tracks: async () => (n ??= await albumTrackCount(a.id).catch(() => 0)) };
+  });
+}
+
+export async function applePage(itunesArtistId: number): Promise<PageAlbum[]> {
+  const albums = await fetchDiscography(itunesArtistId).catch(() => []);
+  return albums.filter(a => a.artworkUrl100).map(a => ({ src: 'apple' as const, id: a.collectionId, title: a.collectionName,
+    date: a.releaseDate ? a.releaseDate.slice(0, 10) : null, cover: artworkUrl(a.artworkUrl100!, 600), tracks: async () => a.trackCount ?? 0 }));
+}
+
+export async function matchArtistCovers(albums: PageAlbum[], groups: Group[]): Promise<{ matches: CoverMatch[]; ambiguous: number; page: number }> {
+  if (!albums.length) return { matches: [], ambiguous: 0, page: 0 };
+  const found: CoverMatch[] = [];
+  for (const g of groups) {
+    const gKeys = new Set([...keysOf(g.title), ...keysOf(g.native_title)]);
+    const gy = year(g.first_release_date), gd = exactDate(g.first_release_date);
+    const hits: { a: PageAlbum; rule: CoverMatch['rule'] }[] = [];
+    for (const a of albums) {
+      const ay = year(a.date);
+      if (keysOf(a.title).some(k => gKeys.has(k)) && gy != null && ay != null && Math.abs(gy - ay) <= 1) { hits.push({ a, rule: 'title' }); continue; }
+      const ad = exactDate(a.date);
+      // Singles and 2-3 track releases share a date and track count with other singles too often
+      // (2026-12-24 dry run: 4 of 13 such matches were a different song), so they also need a shared word.
+      if (!Number.isNaN(gd) && !Number.isNaN(ad) && Math.abs(gd - ad) <= 3 * DAY && g.tracks > 0 && (await a.tracks()) === g.tracks) {
+        const gw = new Set([...words(g.title), ...words(g.native_title)]);
+        // Without a shared word, only an album-length (8+) release dated within a day (빵빵 = Bang Bang, 22
+        // tracks, same day). Misses at 4 tracks: Phantom Planet "Lonely Day" vs "California - EP", same day.
+        const shared = [...words(a.title)].some(w => gw.has(w));
+        if (shared || (g.tracks >= 8 && Math.abs(gd - ad) <= DAY)) hits.push({ a, rule: 'date+tracks' });
+      }
+    }
+    const covers = new Set(hits.map(h => h.a.cover));
+    if (hits.length && covers.size === 1) {
+      const h = hits.find(x => x.rule === 'title') ?? hits[0];
+      found.push({ groupId: g.id, title: g.title, date: g.first_release_date, src: h.a.src, dzId: h.a.id, dzTitle: h.a.title, dzDate: h.a.date, cover: h.a.cover, rule: h.rule });
+    } else if (hits.length) found.push({ groupId: g.id, title: g.title, date: g.first_release_date, dzId: -1, dzTitle: `AMBIGUOUS ×${covers.size}`, dzDate: null, cover: '', rule: hits[0].rule });
+  }
+  // One Deezer album claimed by two of our groups: keep neither (we can't tell which one it is).
+  const byAlbum = new Map<number, number>();
+  for (const m of found) if (m.dzId > 0) byAlbum.set(m.dzId, (byAlbum.get(m.dzId) ?? 0) + 1);
+  const matches = found.filter(m => m.dzId > 0 && byAlbum.get(m.dzId) === 1);
+  return { matches, ambiguous: found.length - matches.length, page: albums.length };
+}
+
+async function coverlessGroups(db: DB, artistId: string): Promise<Group[]> {
+  const { data, error } = await db.from('release_groups').select('id, title, native_title, first_release_date, releases(total_tracks)')
+    .eq('primary_artist_id', artistId).is('cover_url', null).limit(500);
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((g: any) => ({ id: g.id, title: g.title, native_title: g.native_title, first_release_date: g.first_release_date,
+    tracks: Math.max(0, ...((g.releases ?? []) as any[]).map(r => r.total_tracks ?? 0)) }));
+}
+
+/** Process one artist: match, and with write=true set the covers. */
+export async function coversForArtist(db: DB, artistId: string, write: boolean): Promise<{ groups: number; matches: CoverMatch[]; ambiguous: number; written: number }> {
+  const groups = await coverlessGroups(db, artistId);
+  if (!groups.length) return { groups: 0, matches: [], ambiguous: 0, written: 0 };
+  const { data: ext } = await db.from('artist_external_ids').select('external_id').eq('artist_id', artistId).eq('source', 'deezer').limit(3);
+  const { data: art } = await db.from('artists').select('itunes_artist_id').eq('id', artistId).maybeSingle();
+  // Pages in order: Apple (one call, stable 600px art), then each stored Deezer page. A later page
+  // only sees the groups the earlier ones didn't match. Ambiguity is judged within one page.
+  const pages: (() => Promise<PageAlbum[]>)[] = [];
+  if (art?.itunes_artist_id) pages.push(() => applePage(Number(art.itunes_artist_id)));
+  for (const e of ext ?? []) pages.push(() => deezerPage(Number(e.external_id)));
+  let matches: CoverMatch[] = [], ambiguous = 0;
+  for (const p of pages) {
+    const left = groups.filter(g => !matches.some(m => m.groupId === g.id));
+    if (!left.length) break;
+    const r = await matchArtistCovers(await p(), left);
+    matches = matches.concat(r.matches); ambiguous += r.ambiguous;
+  }
+  let written = 0;
+  if (write) for (const m of matches) {
+    const { data, error } = await db.from('release_groups').update({ cover_url: m.cover }).eq('id', m.groupId).is('cover_url', null).select('id');
+    if (!error && data?.length) written++;
+  }
+  return { groups: groups.length, matches, ambiguous, written };
+}
+
+async function main() {
+  const arg = (f: string) => process.argv.find(x => x.startsWith(`${f}=`))?.split('=').slice(1).join('=');
+  const WRITE = process.argv.includes('--write');
+  const db = getDB();
+  let ids: string[] = [];
+  if (arg('--artist-id')) ids = [arg('--artist-id')!];
+  else {
+    // A random sample of artists that have coverless groups and a stored Deezer page.
+    const n = Number(arg('--artists') ?? 50);
+    const seen = new Set<string>();
+    const { data: ext } = await db.from('artist_external_ids').select('artist_id').eq('source', 'deezer').limit(20000);
+    const { data: ap } = await db.from('artists').select('id').not('itunes_artist_id', 'is', null).limit(20000);
+    const pool = [...new Set([...(ext ?? []).map((r: any) => r.artist_id as string), ...(ap ?? []).map((r: any) => r.id as string)])].sort(() => Math.random() - 0.5);
+    for (const id of pool) {
+      if (ids.length >= n) break;
+      const { count } = await db.from('release_groups').select('id', { count: 'exact', head: true }).eq('primary_artist_id', id).is('cover_url', null);
+      if ((count ?? 0) > 0 && !seen.has(id)) { seen.add(id); ids.push(id); }
+    }
+  }
+  const out: any[] = [];
+  let tg = 0, tm = 0, ta = 0, tw = 0;
+  for (const id of ids) {
+    const { data: a } = await db.from('artists').select('name').eq('id', id).maybeSingle();
+    const r = await coversForArtist(db, id, WRITE);
+    tg += r.groups; tm += r.matches.length; ta += r.ambiguous; tw += r.written;
+    console.log(`## ${a?.name ?? id}: coverless ${r.groups} · matched ${r.matches.length} · ambiguous ${r.ambiguous}${WRITE ? ` · written ${r.written}` : ''}`);
+    for (const m of r.matches) console.log(`   ${(m.src ?? '').padEnd(6)} ${m.rule.padEnd(11)} ${m.date ?? '?'} ${m.title.slice(0, 40)}  ⇐  ${m.dzDate ?? '?'} ${m.dzTitle.slice(0, 40)} (dz ${m.dzId})`);
+    out.push({ artist: a?.name, id, ...r });
+  }
+  console.log(`\nTOTAL artists ${ids.length} · coverless ${tg} · matched ${tm} (${tg ? Math.round(100 * tm / tg) : 0}%) · ambiguous ${ta}${WRITE ? ` · written ${tw}` : ' (dry run)'}`);
+  const f = arg('--out'); if (f) fs.writeFileSync(f, JSON.stringify(out, null, 1));
+}
+
+if (process.argv[1]?.endsWith('covers-from-page.ts')) main().then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });
