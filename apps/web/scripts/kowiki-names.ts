@@ -91,12 +91,18 @@ export function namesUs(k: KowikiName, latin: string, ours?: string | null): boo
   if (n.length < 2) return false;
   // Or: the article's legal name is the one we hold AND its lead sounds like our Latin name
   // (Lizzy: "리지(본명: 박수영, …)" never writes "Lizzy").
-  if (ours && k.legal.some(l => norm(l) === norm(ours)) && soundDistance(latin, k.display) <= 0.34) return true;
-  if (norm(k.lead) === n || norm(k.display) === n) return true;
+  const anchored = !!ours && k.legal.some(l => norm(l) === norm(ours));
+  if (anchored && soundDistance(latin, k.display) <= 0.34) return true;
+  // Matched on the Latin name alone, the article must be about a Korean act: our Brandy, Eno, HiRO
+  // and TOTO are Korean composers/lyricists, and CAMILA a Korean girl group, yet their names found
+  // Brandy Norwood, Brian Eno and the American band Toto (12-26). Anchored matches skip this check:
+  // Jay Park's article calls him "미국의 가수" but its 한국명 is the name we hold.
+  const korean = anchored || /대한민국|한국/.test(k.first);
+  if (norm(k.lead) === n || norm(k.display) === n) return korean;
   // The Latin name must be its own bracketed entry ("크러쉬(Crush, 본명: …)"), not a word inside a
   // legal name: JISOO matched "조슈아(Joshua, 본명: 조슈아 지수 홍, …)" in the 12-26 dry run.
   const entries = (k.first.match(/[(（]([^)）]*)[)）]/)?.[1] ?? '').split(/[,，;]/).map(x => x.replace(/^\s*(영어|스페인어|일본어)\s*[:：]\s*/, '')).map(norm);
-  return entries.includes(n);
+  return entries.includes(n) && korean;
 }
 
 /** Find the Korean Wikipedia intro for a Latin-named artist. Null when no article clearly names them. */
