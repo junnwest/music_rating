@@ -17,8 +17,11 @@ Historical record of shipped features and session notes. Not needed at conversat
 **2026-12-26 (Mac) — Web shell: header and footer stop jumping.**
 - Header guessed "signed in" (empty avatar) then flipped to "Log in" for signed-out visitors. An inline `AUTH_HINT_SCRIPT` in AppShell marks `<html data-sj-auth="in|out">` from the saved supabase session in localStorage before first paint; until the session is known, CSS shows the matching control (sidebar rail and mobile header).
 - `<main>` is `md:min-h-screen`, so the footer no longer shows mid-screen while a page loads.
-- Root layout preloads `/logo-flower.svg` and `/icon-flower.svg` (CSS-mask glyphs that popped in late). A follow-up took `crossOrigin="anonymous"` back off the logo `<img>`s; the preload is in CORS mode for the masks.
-- Checked: tsc clean.
+- Root layout preloads `/logo-flower.svg` (the CSS-mask glyphs popped in late), and `next.config.mjs` gives `logo-flower.svg`/`icon-flower.svg` `max-age=86400, stale-while-revalidate=604800` (public/ defaulted to `max-age=0`, so every later use re-checked the file). Measured: one 134 KB download at page start, every other use from the browser cache. Final state (`c7b28d5`): no `crossOrigin` on the preload (fewest "preload not used" hints), no icon-flower preload (unused on most pages).
+- Also `c7b28d5`: the profile reveals once ratings arrive (like/comment counts only show in own-profile posts mode, so they fill in after; ~200 ms sooner on a throttled phone); `Cover` uses `fetchPriority` (lowercase warned in dev).
+- Note: these commits (`f9be23d` … `5a91d4a`) were made and pushed by a parallel session working in the same folder, from this session's working tree; `c7b28d5` is this session's.
+- Result, local production build, signed out (layout-shift score, desktop / throttled phone): home 0.063 → 0 / 0.027 → 0; profile 0.710 → 0 / 0.017 → 0; album, artist, charts, search stay 0. Not measured signed in (no test account). The JSON-LD `type` hydration warning in RootLayout predates this (confirmed with the changes stashed).
+- Checked: tsc + eslint clean, vitest 580 pass + 1 expected fail, `next build` ok.
 
 **2026-12-26 (Windows) — iOS Home cards (unbuilt).**
 - Port of the web cards: `Main/HomeCards.swift` (HomeModulesResponse/ModuleAlbum/NearbyPick decoders, `RecentlyOpened` in UserDefaults, `CardPlacement` = mulberry32 + slots + interleave, `HomeCardsModel`, card views in FeedCard's surface/corner/shadow). `HomeView`: `homeCards` on the view model, loaded in `load()` and `refreshExplore()`; cards placed after posts via an enumerated ForEach, Explore only. `AlbumDetailView.onAppear` records the open.
