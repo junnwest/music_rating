@@ -3,14 +3,15 @@
  * (web only, GET /api/feed/home/modules; design: design/home-mixed-feed/).
  * They exist so Home has something worth opening while the community is small.
  *
- *   ifYouLike  One album the viewer rated ≥ 4.0 (the seed) and up to 6 unrated
+ *   similar    Up to SIMILAR_CARDS cards. Each: one album the viewer rated ≥ 4.0
+ *              (the seed) and up to 6 unrated
  *              albums near its artist. The picks come from the taste map's
  *              "What's here?" ranking (lib/tasteMap/nearby.ts): the artist's
  *              Last.fm / ListenBrainz similar-artist graph plus shared genres,
  *              prestige-first candidates, one album per artist, artists the
  *              viewer already rated pushed down. Data-ranked, not hand-picked.
- *              The seed rotates daily through the viewer's 12 most recent
- *              ≥ 4.0 album ratings.
+ *              Seeds rotate daily through the viewer's 12 most recent ≥ 4.0
+ *              album ratings; an album never appears in two cards.
  *   rateLater  Albums in the viewer's Listen Later (the default mix) saved at
  *              least REMIND_AFTER_DAYS ago and still unrated, oldest first. The
  *              client shows the first one not snoozed on that device.
@@ -44,21 +45,23 @@ export interface RateLaterItem {
 }
 
 export interface HomeModules {
-  ifYouLike: IfYouLikeModule | null;
+  /** Replaces the single `ifYouLike` of 12-24 (new name so an old client just sees no card). */
+  similar: IfYouLikeModule[];
   rateLater: RateLaterItem[];
 }
 
 export const SEED_MIN_SCORE = 4;
 const SEED_POOL = 12;
-/** Seeds tried per request before giving up (each costs one nearby lookup). */
-const SEED_TRIES = 2;
+export const SIMILAR_CARDS = 3;
+/** Seeds looked up per request, in parallel (each costs one nearby lookup). */
+const SEED_TRIES = SIMILAR_CARDS + 1;
 const IF_YOU_LIKE_LIMIT = 6;
 /** Fewer picks than this and the card isn't worth showing. */
 export const IF_YOU_LIKE_MIN = 3;
 export const REMIND_AFTER_DAYS = 3;
 /** Alternate versions aren't a first listen: "HAPPY END instrumentals", "… (Remixes)", "Live at …". */
 export const NOT_A_PICK = /\b(instrumentals?|inst\.?|remix(es)?|acapella|a cappella|karaoke)\b|^live (at|in)\b/i;
-const RATE_LATER_MAX = 5;
+const RATE_LATER_MAX = 8;
 const RATE_LATER_SCAN = 40;
 
 const RG_COLS =
@@ -101,7 +104,7 @@ export function seedOrder<T>(pool: T[], day: number): T[] {
   return [...pool.slice(start), ...pool.slice(0, start)];
 }
 
-export async function loadIfYouLike(db: SupabaseClient, userId: string, day = kstDay()): Promise<IfYouLikeModule | null> {
+export async function loadSimilar(db: SupabaseClient, userId: string, day = kstDay()): Promise<IfYouLikeModule[]> {
   const { data, error } = await db
     .from('ratings')
     .select(`score, created_at, release_groups(${RG_COLS})`)
@@ -111,7 +114,7 @@ export async function loadIfYouLike(db: SupabaseClient, userId: string, day = ks
     .limit(SEED_POOL * 2);
   if (error) throw new Error(`[feed/modules] seeds: ${error.message}`);
   // One seed per artist: picks depend only on the artist, so two albums by the
-  // same artist would show the same card two days running.
+  // same artist would give the same card.
   const seenArtists = new Set<string>();
   const pool = ((data ?? []) as unknown as { score: number; release_groups: RgRow | null }[])
     .filter((r) => {
@@ -123,16 +126,31 @@ export async function loadIfYouLike(db: SupabaseClient, userId: string, day = ks
     })
     .slice(0, SEED_POOL);
 
-  for (const r of seedOrder(pool, day).slice(0, SEED_TRIES)) {
+  const seeds = seedOrder(pool, day).slice(0, SEED_TRIES);
+  const lookups = await Promise.all(
+    seeds.map((r) =>
+      suggestNearby(db, userId, [{ key: `a:${r.release_groups!.primary_artist_id}` as NodeKey, w: 1 }], { limit: IF_YOU_LIKE_LIMIT })
+        .then((res) => res.albums)
+        .catch((e) => {
+          console.error('[feed/modules] nearby', e);
+          return [] as NearbyAlbum[];
+        }),
+    ),
+  );
+  const shown = new Set<string>(seeds.map((r) => r.release_groups!.id));
+  const cards: IfYouLikeModule[] = [];
+  seeds.forEach((r, i) => {
+    if (cards.length >= SIMILAR_CARDS) return;
     const rg = r.release_groups!;
-    const key = `a:${rg.primary_artist_id}` as NodeKey;
-    const { albums } = await suggestNearby(db, userId, [{ key, w: 1 }], { limit: IF_YOU_LIKE_LIMIT });
-    // Never suggest the seed's own artist: the card is about someone new.
-    // (NearbyAlbum.artist is release_groups.artist_display, same as the seed's.)
-    const picks = albums.filter((a) => a.id !== rg.id && a.artist !== rg.artist_display && !NOT_A_PICK.test(a.title));
-    if (picks.length >= IF_YOU_LIKE_MIN) return { seed: { ...toAlbum(rg), score: r.score }, albums: picks };
-  }
-  return null;
+    // Never the seed's own artist (the card is about someone new; NearbyAlbum.artist
+    // is release_groups.artist_display, same as the seed's), no alternate versions,
+    // nothing another card already shows.
+    const picks = lookups[i].filter((a) => !shown.has(a.id) && a.artist !== rg.artist_display && !NOT_A_PICK.test(a.title));
+    if (picks.length < IF_YOU_LIKE_MIN) return;
+    picks.forEach((a) => shown.add(a.id));
+    cards.push({ seed: { ...toAlbum(rg), score: r.score }, albums: picks });
+  });
+  return cards;
 }
 
 export async function loadRateLater(db: SupabaseClient, userId: string, now = Date.now()): Promise<RateLaterItem[]> {

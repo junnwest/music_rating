@@ -19,7 +19,7 @@ import { entryKey, type FeedEntry, type FeedTab, type HomeFeedPage } from '../..
 import FeedImpression from '../../components/sj/FeedImpression';
 import { fetchHomeFeed, fetchChartsSummary, fetchHomeModules } from '../../lib/sj/apiClient';
 import type { HomeModules } from '../../lib/feed/modules';
-import { IfYouLikeCard, RateLaterCard, hideModule, isModuleHidden, type ModuleKind } from '../../components/sj/HomeModules';
+import { HomeCardView, useHomeCards } from '../../components/sj/HomeModules';
 import { markNotInterested } from '../../lib/sj/notInterested';
 import { displayName } from '../../lib/sj/display';
 import {
@@ -118,10 +118,8 @@ export default function HomePageClient() {
   // Personal cards between Explore reviews (components/sj/HomeModules.tsx).
   // Signed-in only; any failure just means no cards.
   const [modules, setModules] = useState<HomeModules | null>(null);
-  const [hiddenModules, setHiddenModules] = useState<Set<ModuleKind>>(new Set());
   const loadModules = useCallback(async () => {
     if (!userId) { setModules(null); return; }
-    setHiddenModules(new Set((['ifYouLike', 'rateLater'] as ModuleKind[]).filter(isModuleHidden)));
     try {
       setModules(await fetchHomeModules());
     } catch {
@@ -131,10 +129,7 @@ export default function HomePageClient() {
   useEffect(() => {
     if (ready) void loadModules();
   }, [ready, loadModules]);
-  function dismissModule(kind: ModuleKind) {
-    hideModule(kind);
-    setHiddenModules((prev) => new Set(prev).add(kind));
-  }
+  const homeCards = useHomeCards(modules);
 
   async function loadMore() {
     const cursor = pages[tab]?.nextCursor;
@@ -238,24 +233,14 @@ export default function HomePageClient() {
         )
       : followingItems;
 
-  // Where the personal cards sit: Similar albums after the 2nd post, Listened
-  // yet? after the 3rd (or after the last post on a short feed). Explore only.
-  // RateLaterCard renders nothing when it has no album to ask about.
-  const ifYouLikeCard =
-    tab === 'explore' && modules?.ifYouLike && !hiddenModules.has('ifYouLike') ? (
-      <IfYouLikeCard key="module:ifYouLike" data={modules.ifYouLike} onHide={() => dismissModule('ifYouLike')} />
-    ) : null;
-  const rateLaterCard =
-    tab === 'explore' && modules && !hiddenModules.has('rateLater') ? (
-      <RateLaterCard key="module:rateLater" items={modules.rateLater} onHide={() => dismissModule('rateLater')} />
-    ) : null;
+  // Personal cards between posts, Explore only (placement: lib/feed/cardPlacement.ts).
   const lastIndex = items.length - 1;
-  const modulesAfter = (i: number) => (
-    <>
-      {i === Math.min(1, lastIndex) && ifYouLikeCard}
-      {i === Math.min(2, lastIndex) && rateLaterCard}
-    </>
-  );
+  const cardsAfter = (i: number) =>
+    tab !== 'explore'
+      ? null
+      : homeCards.cardsAfter(i, lastIndex).map((card) => (
+          <HomeCardView key={card.key} card={card} onHide={() => homeCards.hide(card)} onRated={homeCards.markRated} />
+        ));
 
   return (
     <div className="mx-auto max-w-6xl px-4 md:px-6 py-5 flex gap-8">
@@ -290,8 +275,12 @@ export default function HomePageClient() {
           </div>
         ) : items.length === 0 ? (
           <>
-          {(ifYouLikeCard || rateLaterCard) && (
-            <div className="flex flex-col gap-2.5">{ifYouLikeCard}{rateLaterCard}</div>
+          {tab === 'explore' && homeCards.cards.length > 0 && (
+            <div className="flex flex-col gap-2.5">
+              {homeCards.cards.map((card) => (
+                <HomeCardView key={card.key} card={card} onHide={() => homeCards.hide(card)} onRated={homeCards.markRated} />
+              ))}
+            </div>
           )}
           <div className="py-24 flex flex-col items-center gap-4 text-center">
             <ListMusic size={40} className="text-divider" />
@@ -350,7 +339,7 @@ export default function HomePageClient() {
                 />
               )}
               </FeedImpression>
-              {modulesAfter(i)}
+              {cardsAfter(i)}
               </Fragment>
             ))}
           </div>

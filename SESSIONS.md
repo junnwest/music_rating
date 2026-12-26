@@ -4,6 +4,13 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-26 (Windows) — Home cards: several per visit, trimmed.**
+- Jun: one card of each kind at fixed positions doesn't feel dynamic; remove the seed score line and 들어보셨나요?'s hint/date/아직 안 들음.
+- Server: `loadSimilar` replaces `loadIfYouLike` (4 seeds looked up in parallel, up to 3 cards, picks deduped across cards); Listen Later up to 8. Response field renamed so a stale client can't crash on the array. Cache key `home:modules:similar:v1`, empty results not cached.
+- Client: `useHomeCards` (components/sj/HomeModules.tsx) builds the visit's card list; placement is pure and tested (`lib/feed/cardPlacement.ts`, 5 tests). Per-card hide replaces per-kind hide and the album snooze.
+- Found: Upstash quota exhausted (`ERR max requests limit exceeded`); `lib/cache.ts` fails soft, nothing breaks, but nothing caches.
+- Checked: read-only run for junnwest (3 cards: Kanye West, 창모, 언니네 이발관; 3.7 s), tsc, eslint, `lib/feed` tests (43 pass). Previewed by Jun on a local dev server.
+
 **2026-12-25 (Windows) — Home cards follow-up.**
 - 좋아한다면 → 비슷한 앨범 (Similar albums), Jun's call.
 - 들어보셨나요?: Jun didn't see it on junnwest although a read-only production run returned 『Up All Night』 (saved 09-26, unrated); cause not confirmed (likely below the fold after post 5, or hidden/snoozed on that browser). Moved to after post 3, Listen Later cutoff 7 → 3 days, and a per-device fallback: unrated albums opened 1 h–30 days ago (`lib/sj/recentlyOpened.ts`, recorded in `AlbumPageClient`; unrated check via RatingsStore). The card now always mounts for signed-in viewers and renders nothing without a candidate.
