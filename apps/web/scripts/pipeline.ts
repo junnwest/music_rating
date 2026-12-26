@@ -62,6 +62,7 @@ import { discoverNewReleases } from './discover-mb-newreleases';
 import { scoreBatch, scoreArtist, saveScore, RESCORE_DAYS } from './coverage';
 import { fillDeezerGaps } from './deezer-gapfill';
 import { coversQueue, coversSweep } from './covers-from-page';
+import { kowikiQueue, kowikiSweep, WikiRateLimited } from './kowiki-names';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -276,6 +277,12 @@ const COVERS            = process.env.COVERS !== '0';
 const COVERS_BATCH      = envInt('COVERS_BATCH', 25);       // artists per cycle
 const COVERS_PACE_MS    = envInt('COVERS_PACE_MS', 3_000);  // between artists (one iTunes lookup each)
 const COVERS_POLL_MS    = envInt('COVERS_POLL_MS', 21_600_000); // queue empty: rebuild in 6h
+// KONAMES: Korean display names from Korean Wikipedia intros (kowiki-names.ts). Writes only when the
+// name we hold is the legal name the article gives (PSY 박재상 → 싸이); everything else goes to
+// scripts/data/kowiki-names-review.jsonl. KONAMES=0 disables.
+const KONAMES           = process.env.KONAMES !== '0';
+const KONAMES_BATCH     = envInt('KONAMES_BATCH', 20);        // artists per cycle (~3 s each at the 1.5 s gap)
+const KONAMES_POLL_MS   = envInt('KONAMES_POLL_MS', 86_400_000); // queue empty: rebuild daily
 const GAPS_DEEZER       = process.env.GAPS_DEEZER === '1'; // OFF since 12-15: mixed Deezer pages imported other artists
 const GAPS_DEEZER_MAX   = envInt('GAPS_DEEZER_MAX', 25);
 
@@ -1180,6 +1187,29 @@ async function coverageLoop(db: DB) {
   }
 }
 
+async function konamesLoop(db: DB) {
+  if (!KONAMES || DRAIN_ONCE) { await beat(db, 'konames', { status: KONAMES ? 'idle (drain-only)' : 'off', last_active: now() }); return; }
+  let queue: Awaited<ReturnType<typeof kowikiQueue>> = [], checked = 0, set = 0, review = 0, errs = 0;
+  for (;;) {
+    try {
+      if (!queue.length) {
+        queue = await kowikiQueue(db);
+        console.log(`  [konames] queue: ${queue.length} Latin-named Korean artist(s)`);
+        if (!queue.length) { await beat(db, 'konames', { status: 'idle (queue empty)', last_active: now(), items_done: set }); await sleep(KONAMES_POLL_MS); continue; }
+      }
+      const r = await kowikiSweep(db, queue, KONAMES_BATCH, true, m => console.log(`  [konames]${m}`));
+      checked += r.checked; set += r.set; review += r.review;
+      await beat(db, 'konames', { status: 'running', last_active: now(), items_done: set, errors: errs, current_item: `${set} fixed · ${review} to review · ${checked} checked · ${queue.length} queued` });
+    } catch (e) {
+      errs++;
+      const limited = e instanceof WikiRateLimited;
+      await beat(db, 'konames', { status: limited ? 'blocked (ko.wikipedia rate limit)' : 'error', last_active: now(), errors: errs, current_item: (e as Error).message.slice(0, 120) });
+      console.log(`  [konames] ${limited ? 'rate-limited, backing off 30m' : 'ERROR: ' + (e as Error).message.slice(0, 200)}`);
+      await sleep(limited ? 1_800_000 : 600_000);
+    }
+  }
+}
+
 async function coversLoop(db: DB) {
   if (!COVERS || DRAIN_ONCE) { await beat(db, 'covers', { status: COVERS ? 'idle (drain-only)' : 'off', last_active: now() }); return; }
   let queue: string[] = [], artists = 0, written = 0, errs = 0;
@@ -1505,6 +1535,7 @@ async function main() {
     supervise(db, 'reconcile', reconcileLoop), // link source='itunes' rows to MB once it catches up
     supervise(db, 'backfill', backfillLoop),   // iTunes — old albums/EPs MB never catalogued (KR, slow sweep)
     supervise(db, 'coverage', coverageLoop), // Deezer gap score per artist (coverage.ts)
+    supervise(db, 'konames', konamesLoop), // Korean display names from Korean Wikipedia (legal name → stage name only)
     supervise(db, 'covers', coversLoop),   // covers from the artist's own Apple/Deezer page (null-only, logged)
     supervise(db, 'gaps', gapsLoop),         // fill the biggest gaps first, any country or tier (iTunes, identity-gated)
     supervise(db, 'dedup', dedupLoop),    // cross-language duplicate detection (daily, report-only by default)
