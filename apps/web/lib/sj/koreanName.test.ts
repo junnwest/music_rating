@@ -20,6 +20,11 @@ describe('pickHangulName', () => {
     expect(pickHangulName('pH-1', '朴俊元', [alias('박준원')])).toBeNull();
   });
 
+  it('uses no alias when name_native is the Latin name itself (curated Latin)', () => {
+    expect(pickHangulName('Agust D', 'Agust D', [{ alias: '민윤기', primary_for_locale: true }])).toBeNull();
+    expect(pickHangulName('T.O.P', 'T.O.P', [{ alias: '탑', primary_for_locale: false }])).toBeNull();
+  });
+
   it('prefers a primary alias', () => {
     expect(pickHangulName('Jay Park', null, [alias('제이팍'), alias('박재범', true)])).toBe('박재범');
   });

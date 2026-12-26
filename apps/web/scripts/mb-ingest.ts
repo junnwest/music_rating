@@ -230,6 +230,11 @@ export function localeFitsCountry(locale: string, country: string | null | undef
 export function pickNative(detail: Pick<MbArtistDetail, 'name' | 'aliases' | 'country'>): string | null {
   const cjk = detail.aliases.filter(a => {
     const loc = a.locale?.split(/[-_]/)[0]; // MB sends both ko and ko_KR (918 aliases); split('-') missed ko_KR
+    // Never a "Legal name" alias: MB marks most Korean legal names primary for ko (Agust D → 민윤기,
+    // Crush → 신효섭), and Korean mode would show the person's legal name instead of their stage
+    // name (12-26 audit: 47 of 146 suspects). Jay Park's 박재범 survives: MB also lists it as an
+    // "Artist name" alias.
+    if (a.type === 'Legal name') return false;
     return !!loc && ['ko', 'ja', 'zh'].includes(loc) && localeFitsCountry(loc, detail.country);
   });
   // Prefer a primary Korean alias specifically (this is a Korean-first product) before

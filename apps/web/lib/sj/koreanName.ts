@@ -94,6 +94,9 @@ export function pickHangulName(
 ): string | null {
   if (isPredominantlyHangul(latin)) return null; // already Hangul: nothing to add
   if (nameNative && isPredominantlyHangul(nameNative)) return nameNative;
+  // name_native set to the Latin name itself = Korean sources write this artist in Latin (T.O.P, Agust D,
+  // WOODZ; 12-26 review). Then no alias is used: the primary Hangul alias is often the legal name (민윤기).
+  if (nameNative && nameNative.trim() === latin.trim()) return null;
   const hangul = (aliases ?? []).filter((a) => isPredominantlyHangul(a.alias));
   const primary = hangul.find((a) => a.primary_for_locale);
   if (primary) return primary.alias;
