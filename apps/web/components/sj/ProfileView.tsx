@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -76,7 +76,10 @@ function ProfileBio({ text }: { text: string }) {
   const [overflows, setOverflows] = useState(false);
   const ref = useRef<HTMLParagraphElement>(null);
 
-  useEffect(() => {
+  // Layout effect: measured before the first paint, so the "more" button is there from the
+  // start instead of appearing a frame later and pushing the tabs down. (Never server-rendered:
+  // the profile only renders after its client-side load.)
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);

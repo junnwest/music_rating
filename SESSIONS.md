@@ -6,11 +6,12 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 **2026-12-26 (Mac) — Home feed sends "Rated N tracks" with the page.**
 - Web feed cards inserted the chip after rendering, pushing the cards below them down. `homeFeed` now runs `get_post_rated_tracks` alongside `social()` and returns `ratedTracks` (keyed `userId:releaseGroupId`; omitted if the lookup fails, so cards fall back to fetching it themselves). `fetchHomeFeed` primes the `postRatedTracks` cache; `RatedTracksDropdown` reads it synchronously via `peekPostRatedTracks`. Row grouping is shared in `lib/sj/ratedTrackRows.ts`. iOS ignores the new field.
-- Checked: tsc clean.
+- Checked: tsc clean; `lib/sj/ratedTrackRows.test.ts` (2 pass).
 
 **2026-12-26 (Mac) — Web profile: faster load, no jump.**
 - `ProfileView.load()` starts the block check, notify-posts check and ratings queries (now `loadRatingItems`) alongside `get_follow_state` instead of one after another (~2 s on a phone before). Ratings for a private account the viewer can't see are fetched (RLS hides them) and dropped.
 - The skeleton stays up until the badges and founding block have answered (max 1 s once the profile id is known), and now matches the real page's column width and block heights, so nothing shifts on swap. Re-loads after follow/unfollow/block no longer flash the skeleton.
+- Follow-up: `ProfileBio` measures overflow in a layout effect, so the "more" button is there on first paint instead of pushing the tabs down a frame later.
 - Checked: tsc clean.
 
 **2026-12-26 (Mac) — Web shell: header and footer stop jumping.**
