@@ -24,11 +24,16 @@
  *   npx tsx --env-file=.env.local scripts/kowiki-names.ts --limit=50            # dry run
  *   npx tsx --env-file=.env.local scripts/kowiki-names.ts --artist=Crush
  *   npx tsx --env-file=.env.local scripts/kowiki-names.ts --limit=50 --write
+ *   npx tsx --env-file=.env.local scripts/kowiki-names.ts --wikidata            # Wikidata only, all (dry)
+ *
+ * FALLBACK. Artists with no Korean Wikipedia article are checked on Wikidata by MusicBrainz ID
+ * (wikidata-names.ts), under the same write-only-when-we-hold-the-legal-name rule.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getDB, type DB } from './itunes-ingest-core';
 import { soundDistance } from '../lib/sj/koreanName';
+import { wikidataByMbid, decideWikidata, mbidsFor } from './wikidata-names';
 
 const UA = 'sillajuku-catalog-builder/1.0 (admin@sillajuku.com)'; // same as backfill-phonetic-ko (Wikimedia UA policy)
 const GAP_MS = Number(process.env.KOWIKI_GAP_MS ?? 1500); // 12-26: ~2 req/s got "too many requests"
@@ -140,7 +145,7 @@ type State = { done: Record<string, string> };
 const loadState = (): State => { try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch { return { done: {} }; } };
 
 /** Latin-named Korean artists (country KR, or no country with the ko tag), most popular first. */
-export async function kowikiQueue(db: DB): Promise<{ id: string; name: string; name_native: string | null }[]> {
+export async function kowikiQueue(db: DB, all = false): Promise<{ id: string; name: string; name_native: string | null }[]> {
   const rows: any[] = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await db.from('artists').select('id, name, name_native, popularity')
@@ -150,16 +155,18 @@ export async function kowikiQueue(db: DB): Promise<{ id: string; name: string; n
     if (!data || data.length < 1000) break;
   }
   const done = loadState().done, cutoff = Date.now() - RECHECK_DAYS * 86_400_000;
-  return rows.filter(r => !/[가-힣]/.test(r.name) && !(done[r.id] && Date.parse(done[r.id]) > cutoff));
+  return rows.filter(r => !/[가-힣]/.test(r.name) && (all || !(done[r.id] && Date.parse(done[r.id]) > cutoff)));
 }
 
 export async function kowikiSweep(db: DB, queue: { id: string; name: string; name_native: string | null }[], limit: number, write: boolean, log = (s: string) => console.log(s)) {
   const st = loadState();
-  const t = { checked: 0, found: 0, set: 0, review: 0, ok: 0 };
+  const t = { checked: 0, found: 0, set: 0, review: 0, ok: 0, wikidata: { looked: 0, found: 0, set: 0, review: 0, ok: 0 } };
+  const misses: { id: string; name: string; name_native: string | null }[] = [];
   while (queue.length && t.checked < limit) {
     const a = queue.shift()!;
     const k = await lookupKowiki(a.name, a.name_native);
     t.checked++;
+    if (!k) misses.push(a);
     if (k) {
       t.found++;
       const d = decide(a.name, a.name_native, k);
@@ -171,10 +178,38 @@ export async function kowikiSweep(db: DB, queue: { id: string; name: string; nam
       }
       if (d.action === 'review' && write) fs.appendFileSync(KOWIKI_REVIEW, JSON.stringify({ at: new Date().toISOString(), artist: a.id, name: a.name, held: a.name_native, wiki: d.value ?? k.display, reason: d.reason, page: k.pageid, intro: k.first.slice(0, 160) }) + '\n');
     }
-    if (write) st.done[a.id] = new Date().toISOString();
+    if (write && k) st.done[a.id] = new Date().toISOString();
   }
+  // Fallback: no Korean Wikipedia article → Wikidata by MusicBrainz ID, batched.
+  const w = misses.length ? await wikidataPass(db, misses, write, log) : null;
+  if (w) { t.wikidata = w.counts; if (write) for (const id of w.done) st.done[id] = new Date().toISOString(); }
   if (write) fs.writeFileSync(STATE, JSON.stringify(st));
   return t;
+}
+
+type Counts = { looked: number; found: number; set: number; review: number; ok: number };
+/** Wikidata check for artists (by their MusicBrainz ID). Null when Wikidata could not be reached:
+ *  the caller then leaves them for next time rather than marking them done. */
+export async function wikidataPass(db: DB, artists: { id: string; name: string; name_native: string | null }[], write: boolean, log = (s: string) => console.log(s)): Promise<{ counts: Counts; done: string[] } | null> {
+  const counts: Counts = { looked: 0, found: 0, set: 0, review: 0, ok: 0 };
+  let wd: Awaited<ReturnType<typeof wikidataByMbid>>, mb: Map<string, string>;
+  try { mb = await mbidsFor(db, artists.map(a => a.id)); wd = await wikidataByMbid([...mb.values()]); }
+  catch (e) { log(`  wikidata failed: ${(e as Error).message}`); return null; }
+  for (const a of artists) {
+    counts.looked++;
+    const w = mb.has(a.id) ? wd.get(mb.get(a.id)!) : undefined;
+    const d = w ? decideWikidata(a.name, a.name_native, w) : null;
+    if (!w || !d || d.action === 'skip') continue;
+    counts.found++;
+    counts[d.action]++;
+    if (d.action !== 'ok') log(`  wd:${d.action.padEnd(6)} ${a.name.padEnd(21)} ${String(a.name_native ?? '-').padEnd(10)} → ${d.value ?? '?'}   (${d.reason}; ${w.qid})`);
+    if (d.action === 'set' && write) {
+      const { data, error } = await db.from('artists').update({ name_native: d.value }).eq('id', a.id).eq('name_native', a.name_native!).select('id');
+      if (!error && data?.length) fs.appendFileSync(KOWIKI_LOG, JSON.stringify({ at: new Date().toISOString(), source: 'wikidata', artist: a.id, name: a.name, prev: a.name_native, next: d.value, qid: w.qid, label: w.label, birth: w.birth }) + '\n');
+    }
+    if (d.action === 'review' && write) fs.appendFileSync(KOWIKI_REVIEW, JSON.stringify({ at: new Date().toISOString(), source: 'wikidata', artist: a.id, name: a.name, held: a.name_native, wiki: d.value, reason: d.reason, qid: w.qid }) + '\n');
+  }
+  return { counts, done: artists.map(a => a.id) };
 }
 
 async function main() {
@@ -187,6 +222,14 @@ async function main() {
       const k = await lookupKowiki(a.name, a.name_native);
       console.log(a.name, a.name_native, '→', k ? decide(a.name, a.name_native, k) : 'no article', k?.first.slice(0, 120) ?? '');
     }
+    return;
+  }
+  if (process.argv.includes('--wikidata')) {
+    // Wikidata alone over every Latin-named Korean artist (ignores the recheck state; writes stay strict).
+    const all = await kowikiQueue(db, true);
+    const lim = Number(arg('--limit') ?? all.length);
+    console.log(`wikidata over ${Math.min(lim, all.length)} of ${all.length}`);
+    console.log((await wikidataPass(db, all.slice(0, lim), write))?.counts, write ? '' : '(dry run)');
     return;
   }
   const q = await kowikiQueue(db);
