@@ -41,9 +41,9 @@ const exactDate = (d: string | null | undefined) => (d && d.length >= 10 && d.sl
 /** One release on an artist page (Deezer or Apple), normalized. tracks() may cost a request. */
 export interface PageAlbum { src: 'deezer' | 'apple' | 'spotify'; id: number | string; title: string; date: string | null; cover: string; tracks: () => Promise<number> }
 
-export interface CoverMatch { groupId: string; title: string; date: string | null; src?: string; dzId: number | string; dzTitle: string; dzDate: string | null; cover: string; rule: 'title' | 'date+tracks' | 'lastfm-exact' }
+export interface CoverMatch { groupId: string; title: string; date: string | null; src?: string; dzId: number | string; dzTitle: string; dzDate: string | null; cover: string; rule: 'title' | 'date+tracks' | 'lastfm-exact' | 'mbid' }
 
-interface Group { id: string; title: string; native_title: string | null; first_release_date: string | null; tracks: number }
+interface Group { id: string; title: string; native_title: string | null; first_release_date: string | null; tracks: number; mbid?: string | null }
 
 /** Match one artist's coverless groups against their Deezer page. Read-only. */
 export async function deezerPage(deezerId: number): Promise<PageAlbum[]> {
@@ -111,11 +111,35 @@ export async function matchArtistCovers(albums: PageAlbum[], groups: Group[]): P
 }
 
 async function coverlessGroups(db: DB, artistId: string): Promise<Group[]> {
-  const { data, error } = await db.from('release_groups').select('id, title, native_title, first_release_date, releases(total_tracks)')
+  const { data, error } = await db.from('release_groups').select('id, title, native_title, first_release_date, mb_release_group_id, releases(total_tracks)')
     .eq('primary_artist_id', artistId).is('cover_url', null).limit(500);
   if (error) throw new Error(error.message);
   return (data ?? []).map((g: any) => ({ id: g.id, title: g.title, native_title: g.native_title, first_release_date: g.first_release_date,
-    tracks: Math.max(0, ...((g.releases ?? []) as any[]).map(r => r.total_tracks ?? 0)) }));
+    tracks: Math.max(0, ...((g.releases ?? []) as any[]).map(r => r.total_tracks ?? 0)), mbid: g.mb_release_group_id ?? null }));
+}
+
+// ── Fallback 0: Cover Art Archive, release-group level ────────────────────────────────────
+// An exact lookup by our own MusicBrainz release-group id, so no matching guesses: CAA answers
+// 307 (redirect to the image) when the group has front art, 404 when not. Ingest only checked the
+// one release we took, and art is added to CAA over time (12-26 probe: the first coverless group
+// tried had art). Stored as the stable coverartarchive.org front-500 URL, like the existing rows.
+// Runs before Spotify: exact, and it saves the capped Spotify searches. COVERS_CAA=0 disables.
+let caaBlockedUntil = 0;
+async function caaCovers(groups: Group[]): Promise<{ matches: CoverMatch[] }> {
+  const matches: CoverMatch[] = [];
+  let fails = 0;
+  for (const g of groups) {
+    if (!g.mbid || Date.now() < caaBlockedUntil) continue;
+    await new Promise(r => setTimeout(r, 400));
+    const url = `https://coverartarchive.org/release-group/${g.mbid}/front-500`;
+    const res = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    if (!res || res.status >= 500 || res.status === 429) { if (++fails >= 5) caaBlockedUntil = Date.now() + 30 * 60_000; continue; }
+    fails = 0;
+    if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+      matches.push({ groupId: g.id, title: g.title, date: g.first_release_date, src: 'caa', dzId: g.mbid, dzTitle: g.title, dzDate: g.first_release_date, cover: url, rule: 'mbid' });
+    }
+  }
+  return { matches };
 }
 
 // ── Fallback 1: Spotify search, one request per group ──────────────────────────────────────
@@ -226,6 +250,11 @@ export async function coversForArtist(db: DB, artistId: string, write: boolean):
   // then an exact Last.fm lookup per group. COVERS_FALLBACKS=0 turns both off.
   if (process.env.COVERS_FALLBACKS !== '0') {
     let left = groups.filter(g => !matches.some(m => m.groupId === g.id));
+    if (left.length && process.env.COVERS_CAA !== '0') {
+      const r = await caaCovers(left);
+      matches = matches.concat(r.matches);
+      left = groups.filter(g => !matches.some(m => m.groupId === g.id));
+    }
     if (left.length) {
       const r = await spotifyCovers(db, artistId, left);
       matches = matches.concat(r.matches); ambiguous += r.ambiguous;
