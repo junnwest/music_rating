@@ -23,6 +23,7 @@
  *   npx tsx --env-file=.env.local scripts/covers-from-page.ts --artists=50 --write
  */
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { getDB, releaseGroupKey, type DB } from './itunes-ingest-core';
 import { artistAlbumsAll, albumTrackCount } from './deezer-client';
 import { albumKey, fetchDiscography } from './itunes-client';
@@ -63,6 +64,10 @@ const hasCJK = (t: string | null | undefined) => !!t && CJK.test(t);
 /** Numbers in a title, leading zeros dropped ("Datalog 01" = "Datalog 1"). */
 const nums = (t: string) => [...new Set((t.match(/\d+/g) ?? []).map(n => String(Number(n))))].sort().join(",");
 const sameNums = (x: string, y: string) => nums(x) === nums(y);
+/** Version words: a "(Sped Up & Slowed)" or "instrumental" edition has its own cover (12-25: Dept, DiGiTAL WiNG). */
+const VERSION = /\b(instrumental|inst\.?|sped\s*up|slowed|remix(es)?|acoustic|live|reverb|nightcore|karaoke)\b/gi;
+const versions = (t: string) => [...new Set((t.match(VERSION) ?? []).map(w => w.toLowerCase().replace(/\W/g, '')))].sort().join(',');
+const sameVersion = (x: string, y: string) => versions(x) === versions(y);
 
 export async function matchArtistCovers(albums: PageAlbum[], groups: Group[]): Promise<{ matches: CoverMatch[]; ambiguous: number; page: number }> {
   if (!albums.length) return { matches: [], ambiguous: 0, page: 0 };
@@ -88,7 +93,7 @@ export async function matchArtistCovers(albums: PageAlbum[], groups: Group[]): P
         // The no-shared-word path is only for titles in different scripts (빵빵 vs Bang Bang); same-script
         // titles with no word in common were other albums (Lil' Flip "Young Bosses" vs "Welcome II Screwston").
         const crossScript = hasCJK(a.title) !== (hasCJK(g.title) || hasCJK(g.native_title));
-        if (numsOk && (shared || (crossScript && g.tracks >= 8 && Math.abs(gd - ad) <= DAY))) hits.push({ a, rule: 'date+tracks' });
+        if (numsOk && sameVersion(a.title, g.title) && (shared || (crossScript && g.tracks >= 8 && Math.abs(gd - ad) <= DAY))) hits.push({ a, rule: 'date+tracks' });
       }
     }
     const covers = new Set(hits.map(h => h.a.cover));
@@ -113,9 +118,9 @@ async function coverlessGroups(db: DB, artistId: string): Promise<Group[]> {
 }
 
 /** Process one artist: match, and with write=true set the covers. */
-export async function coversForArtist(db: DB, artistId: string, write: boolean): Promise<{ groups: number; matches: CoverMatch[]; ambiguous: number; written: number }> {
+export async function coversForArtist(db: DB, artistId: string, write: boolean): Promise<{ groups: number; matches: CoverMatch[]; ambiguous: number; written: number; writtenMatches: CoverMatch[] }> {
   const groups = await coverlessGroups(db, artistId);
-  if (!groups.length) return { groups: 0, matches: [], ambiguous: 0, written: 0 };
+  if (!groups.length) return { groups: 0, matches: [], ambiguous: 0, written: 0, writtenMatches: [] };
   const { data: ext } = await db.from('artist_external_ids').select('external_id').eq('artist_id', artistId).eq('source', 'deezer').limit(3);
   const { data: art } = await db.from('artists').select('itunes_artist_id').eq('id', artistId).maybeSingle();
   // Pages in order: Apple (one call, stable 600px art), then each stored Deezer page. A later page
@@ -130,12 +135,67 @@ export async function coversForArtist(db: DB, artistId: string, write: boolean):
     const r = await matchArtistCovers(await p(), left);
     matches = matches.concat(r.matches); ambiguous += r.ambiguous;
   }
-  let written = 0;
+  const writtenMatches: CoverMatch[] = [];
   if (write) for (const m of matches) {
     const { data, error } = await db.from('release_groups').update({ cover_url: m.cover }).eq('id', m.groupId).is('cover_url', null).select('id');
-    if (!error && data?.length) written++;
+    if (!error && data?.length) writtenMatches.push(m);
   }
-  return { groups: groups.length, matches, ambiguous, written };
+  return { groups: groups.length, matches, ambiguous, written: writtenMatches.length, writtenMatches };
+}
+
+// ── Pipeline sweep ───────────────────────────────────────────────────────────────────────
+// Every artist with a coverless group and an Apple or Deezer page, Korean artists first, each
+// one re-checked after COVERS_RECHECK_DAYS. Progress lives in a state file (no migration);
+// every write is appended to a JSONL log with prev=null, so any batch can be reverted.
+const STATE = path.resolve('scripts/data/covers-lane-state.json');
+export const COVERS_LOG = path.resolve('scripts/data/covers-lane-writes.jsonl');
+const RECHECK_DAYS = Number(process.env.COVERS_RECHECK_DAYS ?? 30);
+type SweepState = { done: Record<string, string> };
+const loadState = (): SweepState => { try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch { return { done: {} }; } };
+
+/** Artists with coverless groups and an Apple/Deezer page, not checked in RECHECK_DAYS. Korean first. */
+export async function coversQueue(db: DB): Promise<string[]> {
+  const coverless = new Map<string, number>();
+  let after = '00000000-0000-0000-0000-000000000000';
+  for (;;) {
+    const { data, error } = await db.from('release_groups').select('id, primary_artist_id').is('cover_url', null).gt('id', after).order('id').limit(1000);
+    if (error) throw new Error(`covers queue: ${error.message}`);
+    if (!data?.length) break;
+    for (const r of data as any[]) if (r.primary_artist_id) coverless.set(r.primary_artist_id, (coverless.get(r.primary_artist_id) ?? 0) + 1);
+    after = (data as any[])[data.length - 1].id;
+    if (data.length < 1000) break;
+  }
+  const ids = [...coverless.keys()], withPage = new Set<string>(), korean = new Set<string>();
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200);
+    const { data: a } = await db.from('artists').select('id, itunes_artist_id, country, native_language').in('id', chunk);
+    for (const r of (a ?? []) as any[]) {
+      if (r.itunes_artist_id) withPage.add(r.id);
+      // native_language=ko alone is not enough: Western acts carry ko + a transliteration (Maroon 5 → 마룬 5).
+      if (r.country === 'KR' || (!r.country && r.native_language === 'ko')) korean.add(r.id);
+    }
+    const { data: e } = await db.from('artist_external_ids').select('artist_id').eq('source', 'deezer').in('artist_id', chunk);
+    for (const r of (e ?? []) as any[]) withPage.add(r.artist_id);
+  }
+  const done = loadState().done, cutoff = Date.now() - RECHECK_DAYS * 86_400_000;
+  return ids.filter(id => withPage.has(id) && !(done[id] && Date.parse(done[id]) > cutoff))
+    .sort((x, y) => Number(korean.has(y)) - Number(korean.has(x)) || (coverless.get(y)! - coverless.get(x)!));
+}
+
+/** Process up to `limit` artists from the queue; writes covers and logs each write. */
+export async function coversSweep(db: DB, queue: string[], limit: number, opts: { write: boolean; paceMs?: number; stop?: () => boolean }) {
+  const st = loadState();
+  let artists = 0, matched = 0, written = 0;
+  while (queue.length && artists < limit && !opts.stop?.()) {
+    const id = queue.shift()!;
+    const r = await coversForArtist(db, id, opts.write);
+    artists++; matched += r.matches.length; written += r.written;
+    for (const m of r.writtenMatches) fs.appendFileSync(COVERS_LOG, JSON.stringify({ at: new Date().toISOString(), artist: id, group: m.groupId, prev: null, cover: m.cover, src: m.src, rule: m.rule, title: m.title, pageTitle: m.dzTitle }) + '\n');
+    if (opts.write) st.done[id] = new Date().toISOString();
+    if (opts.paceMs) await new Promise(res => setTimeout(res, opts.paceMs));
+  }
+  if (opts.write) fs.writeFileSync(STATE, JSON.stringify(st));
+  return { artists, matched, written };
 }
 
 async function main() {

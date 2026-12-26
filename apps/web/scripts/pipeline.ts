@@ -61,6 +61,7 @@ import { discoverArea } from './discover-mb-area';
 import { discoverNewReleases } from './discover-mb-newreleases';
 import { scoreBatch, scoreArtist, saveScore, RESCORE_DAYS } from './coverage';
 import { fillDeezerGaps } from './deezer-gapfill';
+import { coversQueue, coversSweep } from './covers-from-page';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -268,6 +269,13 @@ const GAPS_MIN_SCORE    = envInt('GAPS_MIN_SCORE', 3);  // one missing album/EP,
 const GAPS_POLL_MS      = envInt('GAPS_POLL_MS', 300_000);
 // Then Deezer for what Apple couldn't fill (deezer-gapfill.ts). GAPS_DEEZER=0 off. Per-pass cap: each
 // release costs one Deezer request per track (ISRCs), and the rest is picked up after the retry window.
+// COVERS: coverless groups get the cover of the same release on the artist's own Apple/Deezer page
+// (covers-from-page.ts). 12-25 hand review: 70/70 title matches right; date+tracks guarded after
+// 5/73 misses. Null-only writes, logged to scripts/data/covers-lane-writes.jsonl. COVERS=0 disables.
+const COVERS            = process.env.COVERS !== '0';
+const COVERS_BATCH      = envInt('COVERS_BATCH', 25);       // artists per cycle
+const COVERS_PACE_MS    = envInt('COVERS_PACE_MS', 3_000);  // between artists (one iTunes lookup each)
+const COVERS_POLL_MS    = envInt('COVERS_POLL_MS', 21_600_000); // queue empty: rebuild in 6h
 const GAPS_DEEZER       = process.env.GAPS_DEEZER === '1'; // OFF since 12-15: mixed Deezer pages imported other artists
 const GAPS_DEEZER_MAX   = envInt('GAPS_DEEZER_MAX', 25);
 
@@ -1172,6 +1180,30 @@ async function coverageLoop(db: DB) {
   }
 }
 
+async function coversLoop(db: DB) {
+  if (!COVERS || DRAIN_ONCE) { await beat(db, 'covers', { status: COVERS ? 'idle (drain-only)' : 'off', last_active: now() }); return; }
+  let queue: string[] = [], artists = 0, written = 0, errs = 0;
+  for (;;) {
+    try {
+      if (itunesBlocked()) { await beat(db, 'covers', { status: 'blocked (iTunes 403)', last_active: now(), errors: errs }); await sleep(GAPFILL_BLOCK_COOLDOWN_MS); continue; }
+      if (!queue.length) {
+        queue = await coversQueue(db);
+        console.log(`  [covers] queue: ${queue.length} artist(s) with coverless groups and an Apple/Deezer page`);
+        if (!queue.length) { await beat(db, 'covers', { status: 'idle (queue empty)', last_active: now(), items_done: written }); await sleep(COVERS_POLL_MS); continue; }
+      }
+      const r = await coversSweep(db, queue, COVERS_BATCH, { write: true, paceMs: COVERS_PACE_MS, stop: itunesBlocked });
+      artists += r.artists; written += r.written;
+      if (r.written) console.log(`  [covers] +${r.written} covers from ${r.artists} artist(s) (${queue.length} left)`);
+      await beat(db, 'covers', { status: 'running', last_active: now(), items_done: written, errors: errs, current_item: `${written} covers · ${artists} artists · ${queue.length} queued` });
+    } catch (e) {
+      errs++;
+      await beat(db, 'covers', { status: 'error', last_active: now(), errors: errs, current_item: (e as Error).message.slice(0, 120) });
+      console.log(`  [covers] ERROR: ${(e as Error).message.slice(0, 200)}`);
+      await sleep(600_000);
+    }
+  }
+}
+
 async function gapsLoop(db: DB) {
   if (!GAPS || DRAIN_ONCE) { await beat(db, 'gaps', { status: GAPS ? 'idle (drain-only)' : 'off', last_active: now() }); return; }
   const { execFile } = await import('node:child_process');
@@ -1473,6 +1505,7 @@ async function main() {
     supervise(db, 'reconcile', reconcileLoop), // link source='itunes' rows to MB once it catches up
     supervise(db, 'backfill', backfillLoop),   // iTunes — old albums/EPs MB never catalogued (KR, slow sweep)
     supervise(db, 'coverage', coverageLoop), // Deezer gap score per artist (coverage.ts)
+    supervise(db, 'covers', coversLoop),   // covers from the artist's own Apple/Deezer page (null-only, logged)
     supervise(db, 'gaps', gapsLoop),         // fill the biggest gaps first, any country or tier (iTunes, identity-gated)
     supervise(db, 'dedup', dedupLoop),    // cross-language duplicate detection (daily, report-only by default)
     supervise(db, 'area', areaLoop),           // MB country/area re-sweep — keeps KR coverage current (weekly)
