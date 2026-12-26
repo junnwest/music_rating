@@ -64,7 +64,17 @@ const nextConfig = {
     ];
   },
   async headers() {
-    return [{ source: '/(.*)', headers: securityHeaders }];
+    return [
+      { source: '/(.*)', headers: securityHeaders },
+      // The flower SVGs are used as an <img> logo and as CSS masks (FlowerGlyph) on every page.
+      // public/ files default to max-age=0, so each use after the first re-checked the file with
+      // the server (an extra round trip before the glyph could paint). A day's cache lets them
+      // all come from the browser cache; a changed logo still shows within a day.
+      {
+        source: '/:file(logo-flower|icon-flower).svg',
+        headers: [{ key: 'Cache-Control', value: 'public, max-age=86400, stale-while-revalidate=604800' }],
+      },
+    ];
   },
   images: {
     remotePatterns: [

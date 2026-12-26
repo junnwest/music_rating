@@ -74,12 +74,12 @@ const organizationJsonLd = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
-  // The flower glyphs (FlowerGlyph: logo, score flowers, footer) are CSS masks, which the browser
-  // only requests once it styles the element, after the scripts run, so they popped in late. Start
-  // both downloads with the page instead. Masks are fetched in CORS mode, hence crossOrigin: a
-  // preload only gets reused by a request made the same way.
-  ReactDOM.preload('/logo-flower.svg', { as: 'image', type: 'image/svg+xml', crossOrigin: 'anonymous' });
-  ReactDOM.preload('/icon-flower.svg', { as: 'image', type: 'image/svg+xml', crossOrigin: 'anonymous' });
+  // The flower glyphs (FlowerGlyph: score flowers, footer) are CSS masks over logo-flower.svg,
+  // which the browser only requests once it styles the element, after the scripts run, so they
+  // popped in late. Start the download with the page instead; next.config.mjs gives the file a
+  // day's cache, so the masks and the logo <img>s all read that one download. (icon-flower.svg
+  // only shows in rating controls and menus, so preloading it just drew "unused preload" warnings.)
+  ReactDOM.preload('/logo-flower.svg', { as: 'image', type: 'image/svg+xml' });
   return (
     <html lang="en" className={jakarta.variable} suppressHydrationWarning>
       <body className="bg-page text-ink font-sans">

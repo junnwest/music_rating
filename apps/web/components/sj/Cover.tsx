@@ -95,8 +95,8 @@ export default function Cover({
             alt={alt}
             loading={priority ? 'eager' : 'lazy'}
             decoding="async"
-            // React 18 doesn't know fetchPriority yet; the lowercase attribute passes through.
-            {...(priority ? ({ fetchpriority: 'high' } as Record<string, string>) : {})}
+            // App Router runs React's canary build, which knows fetchPriority (lowercase warned in dev).
+            {...(priority ? ({ fetchPriority: 'high' } as Record<string, string>) : {})}
             onError={onError}
             className="absolute inset-0 h-full w-full object-cover"
           />

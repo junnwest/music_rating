@@ -490,6 +490,9 @@ export default function ProfileView({ username }: { username?: string }) {
     const { albumItems, songItems } = await ratingsP;
 
     setItems([...albumItems, ...songItems]);
+    // The counts below only show in posts mode (your own profile, not the default view), so the
+    // page doesn't wait a further round trip for them.
+    setLoading(false);
 
     // Like/comment counts for posts mode -- album ratings only; a song rating is a score,
     // not a post (2026-10-06).
