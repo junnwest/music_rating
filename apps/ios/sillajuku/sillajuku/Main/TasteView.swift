@@ -4,10 +4,10 @@ import Supabase
 
 /// Set to `true` only inside a `TasteShareCard` snapshot. Several charts
 /// (`StackedBarView`, `ScoreRampChartView`, `ActivitySparkView`) grow their
-/// bars in only once `onScrollVisibilityChange` reports them visible --
-/// correct for the live, scrolling page, but that callback never fires
-/// inside an `ImageRenderer` snapshot (there's no real scroll happening),
-/// so left alone every bar would export at zero height. Read at the same
+/// bars in only once their pager page comes on screen (`onPagerPageVisible`) --
+/// correct for the live page, but a snapshot never animates (`ImageRenderer`
+/// draws before the growth plays), so left alone every bar would export at
+/// zero height. Read at the same
 /// call sites that already gate on `UIAccessibility.isReduceMotionEnabled`,
 /// which is exactly the existing precedent for "skip the animation, just
 /// show the end state."
@@ -278,6 +278,9 @@ private struct TasteReportView: View {
                 // page's bottom edge matches the next page's top, so there's
                 // no seam to patch between pages.
                 .background { TasteGrainBackground(palette: grainPalette, page: i) }
+                // Each page is hosted in UIKit (`VerticalPager`), which custom
+                // environment values don't cross: set it per page.
+                .environment(\.tasteTheme, theme)
         }
         .environment(\.tasteTheme, theme)
         .sheet(item: $pendingShare) { box in
@@ -700,342 +703,31 @@ private enum TastePageKind {
     case hero, map, hallOfFame, numbers, years, score, scene, standings, disliked
 }
 
-/// True one-swipe-one-page paging -- every gesture moves at most one page,
-/// like `UIScrollView.isPagingEnabled`. Landed on this type for:
-///
-/// 1. "the scroll shouldn't be continuous... a single vertical swipe
-///    should go to the section right below and snap almost immediately."
-///    The built-in `.scrollTargetBehavior(.paging)` snaps to the nearest
-///    multiple of the container height from the system's *momentum-
-///    projected* target -- for a hard flick that projection can land two
-///    or three pages away, so one strong swipe could glide straight past
-///    several sections instead of landing on the very next one. Fixed by
-///    reducing that projection to its direction only, not its magnitude:
-///    `rawDelta` (how far past `fromPage` the projected target landed, in
-///    page units) decides *which way*, but the actual target is always
-///    clamped to `fromPage` or one page beyond it.
-///
-/// (2026-09-23: this type used to also gate a wrap-around last-page-to-
-/// first-page swipe behind extra resistance, landing on a `HalftoneLoopOverlay`
-/// transition back to page 0 -- removed per user ask, replaced with an
-/// explicit "back to top" button on the last page instead, see
-/// `TastePagerContainer.body`'s bottom overlay. `HalftoneLoopOverlay`/
-/// `HalftoneDot`/`SeededRNG` were deleted along with it -- nothing else used
-/// them.)
-///
-/// A third attempt (now reverted) tried to make settle *speed* independent
-/// of swipe speed too ("when i swipe slowly the motion also becomes slow"):
-/// telling this type's own `target.rect` to stay put while separately
-/// driving the real `UIScrollView.contentOffset` with a manual
-/// `UIView.animate`. That broke the pager outright -- confirmed live, not
-/// just reasoned: reporting `target.rect.origin.y = fromY` (i.e. "nothing
-/// moved") left SwiftUI's own `scrollPosition(id:)` binding believing the
-/// page genuinely hadn't changed, so on its next reconciliation pass it
-/// re-asserted the *old* position, fighting the one-shot manual animation
-/// and winning -- the pager was stuck on page 0, unable to advance at all.
-///
-/// A fourth attempt tried the same "freeze + hand off" shape but routed the
-/// actual move through SwiftUI instead of raw UIKit: `target.rect` still
-/// reported "nothing moved," and a `DispatchQueue.main.async`-deferred call
-/// wrote `currentPage` directly (bypassing the `scrollPosition` binding's own
-/// `set` closure, so nothing was left stale to re-assert), then drove an
-/// explicit `withAnimation { proxy.scrollTo }`. This one didn't break --
-/// but it froze the live drag's momentum to a dead stop at the moment of
-/// release, then restarted motion from zero velocity a tick later once the
-/// deferred call landed. Confirmed live as reading like an abrupt "commit"
-/// no matter how long or gentle the animation that followed the freeze
-/// was -- the stop-then-restart itself was the jarring part, not the
-/// glide's own timing.
-///
-/// A fifth attempt tried reporting `target.rect` *truthfully* (the real
-/// resolved page's offset, not a frozen "nothing moved") specifically to let
-/// native scroll physics carry the settle straight out of the drag's
-/// existing velocity, avoiding the fourth attempt's dead-stop-then-restart.
-/// Reverted after two live regressions: (1) landing on the guarded
-/// loop-trigger row went blank -- `runLoopTransition`'s cover animation
-/// never appeared, because it only fires off `.onChange(of: currentPage)`,
-/// and with nothing left writing `currentPage` directly (the fourth
-/// attempt's deferred write was deleted along with its freeze),
-/// `scrollPosition(id:)`'s own binding either never updated to the guarded
-/// index or updated too late/unreliably for the debounce to catch it --
-/// either way the invisible placeholder row (`Color.clear`) sat exposed
-/// on screen with nothing covering it. (2) native decay-based settling is
-/// *inherently* velocity-dependent -- the whole point of reporting the
-/// target truthfully was to hand the glide to real physics -- so a hard
-/// flick visibly completed faster than a gentle one, which read at the time
-/// as a regression versus the fourth attempt's fixed duration.
-///
-/// Back to the fourth attempt's freeze + `withAnimation` shape after that,
-/// with the curve/duration retuned across a few more rounds ("too fast now
-/// again" after `.easeOut`; "still too strong" pointing at `commitThreshold`
-/// below) -- until live testing surfaced the actual bug behind *all* of
-/// those reports: `jump(to:proxy:)` wrote `currentPage` in the ambient,
-/// unanimated transaction, one line above the `withAnimation` block that was
-/// supposed to animate the move. `.scrollPosition(id:)`'s binding reads
-/// `currentPage` directly, so that write let SwiftUI's own scroll
-/// reconciliation snap to the destination immediately, before the explicit
-/// animated `scrollTo` a moment later had anything left to visibly cover --
-/// every duration and curve change up to that point was tuning an animation
-/// that mostly wasn't playing. See `jump(to:proxy:)`'s own doc comment for
-/// that fix.
-///
-/// That fix made the freeze-based glide visible for the first time -- and
-/// exposed it for what it actually was: a fixed multi-second `withAnimation`
-/// gliding across the *entire* page on every commit, nothing like the native
-/// feed-paging feel of Reels/Shorts/TikTok it was meant to approximate.
-/// Those apps are, per research into their underlying mechanism, ordinary
-/// `UIScrollView`/`UICollectionView` paging (`isPagingEnabled`, or
-/// `UICollectionViewCompositionalLayout`'s `.paging` orthogonal behavior) --
-/// real velocity-driven deceleration physics, not a scripted animation.
-///
-/// A sixth attempt tried reporting `target.rect` truthfully (no freeze) with
-/// `PagerScrollViewFinder`'s `decelerationRate` pushed toward the system's
-/// own `.fast` preset, on the theory that this was now just native momentum
-/// physics like any other paging scroll. Confirmed live as still too fast
-/// and "doesn't feel like reels or shorts" -- at *any* `decelerationRate`
-/// tried across every attempt so far (0.85 through `.fast`), independent of
-/// the actual number. That pattern -- a UIKit-level property that never
-/// once produced a perceptible difference no matter how far it moved --
-/// points at the real explanation: a `target.rect` this type computes and
-/// assigns by hand is not the same thing as SwiftUI's own built-in
-/// `.paging` behavior's *own* resolved target, even when the two land on an
-/// identical number. The system's own `.paging` almost certainly routes its
-/// result through a genuine touch-momentum-continuing internal path that a
-/// hand-set `target.rect` -- however it was computed -- never gets access
-/// to; `decelerationRate` may only ever have applied to natural
-/// direct-manipulation scrolling in the first place, not to any
-/// programmatically-resolved target at all, which would explain why tuning
-/// it never once produced a confirmed, repeatable effect on a committed
-/// transition's felt speed across this whole file's history.
-///
-/// Landed here: delegate the actual resolution to `PagingScrollTargetBehavior`
-/// itself -- the literal system behavior backing `.scrollTargetBehavior(.paging)`,
-/// `TabView(.page)`, and (per the research above) real native paging feeds --
-/// instead of re-deriving an equivalent target by hand. For the common case
-/// (a swipe `.paging` already resolves to an adjacent page, which is most
-/// swipes), `target.rect` is left completely untouched after that delegated
-/// call, so whatever native-momentum treatment the system's own behavior
-/// gets, this transition gets too. This type only steps in for the two
-/// things `.paging` doesn't do on its own: capping a hard flick that would
-/// otherwise skip multiple pages down to one (the original reason this type
-/// exists at all), and the wrap-around row's extra resistance.
-private struct LoopGuardedPaging: ScrollTargetBehavior {
-    /// Deferred, explicit `currentPage` write -- see this type's own doc
-    /// comment for why this stays even though `target.rect` is reported
-    /// truthfully now: it's the only reliable trigger for the page-change
-    /// haptic. Just a state write, not a move -- `TastePagerContainer` wires
-    /// this directly to `currentPage = page`, not to `jump`.
-    let onCommit: (Int) -> Void
-    /// The real system paging behavior -- delegated to for its actual
-    /// target resolution (see this type's own doc comment for why a
-    /// hand-computed equivalent never produced a native feel no matter how
-    /// `decelerationRate` was tuned against it).
-    private let native = PagingScrollTargetBehavior.paging
-
-    func updateTarget(_ target: inout ScrollTarget, context: ScrollTargetBehaviorContext) {
-        let pageHeight = context.containerSize.height
-        guard pageHeight > 0 else { return }
-
-        let fromY = context.originalTarget.rect.origin.y
-        let fromPage = (fromY / pageHeight).rounded()
-
-        // Let `.paging` decide everything first: which direction, how
-        // decisive the swipe needs to be, and -- for the common case below
-        // -- the actual glide. This is the same decision logic (distance +
-        // velocity) real Reels/Shorts-style paging uses, rather than a
-        // hand-rolled threshold reimplementing it.
-        native.updateTarget(&target, context: context)
-        let nativePage = (target.rect.origin.y / pageHeight).rounded()
-
-        // Cap a flick hard enough to make `.paging` want to skip multiple
-        // pages down to exactly one -- the one thing `.paging` alone
-        // doesn't give us (see this type's own doc comment). Anything
-        // already within one page of `fromPage` (the common case) leaves
-        // `target.rect` exactly as `.paging` resolved it, untouched.
-        if nativePage > fromPage + 1 {
-            target.rect.origin.y = (fromPage + 1) * pageHeight
-        } else if nativePage < fromPage - 1 {
-            target.rect.origin.y = (fromPage - 1) * pageHeight
-        }
-
-        let finalPage = (target.rect.origin.y / pageHeight).rounded()
-        guard finalPage != fromPage else { return }
-        let targetPage = Int(finalPage)
-        DispatchQueue.main.async {
-            onCommit(targetPage)
-        }
-    }
-}
-
-/// Sets the pager's `UIScrollView.decelerationRate`. Originally tuned well
-/// below the system's own `.fast` preset (0.99) -- down to 0.85 -- to "make
-/// the swipe feel snappier," but that turned out to overshoot badly: at 0.85
-/// the glide after lifting a finger decays almost instantly, so the page
-/// snap completes in a single abrupt jump instead of a smooth transition --
-/// confirmed live as "way too fast." First reverted to the system's own
-/// `.normal` preset (0.998) -- still confirmed live as "way too fast," so
-/// pushed further still, to `0.9993`, then later (once `LoopGuardedPaging`
-/// stopped freezing committed transitions -- see its own doc comment) all
-/// the way to `0.9996`. Both of those rounds predate the discovery that
-/// `jump(to:proxy:)` had a state-ordering bug making its animation mostly
-/// invisible regardless of any curve or duration set anywhere in this file
-/// (again, see `LoopGuardedPaging`'s doc comment) -- everything "confirmed
-/// live" as too fast or too slow during that whole stretch was tuning
-/// blind, against a mechanism that wasn't actually the one producing what
-/// was on screen half the time.
-///
-/// Back to only covering the rejected-swipe bounce-back and the guarded-row
-/// resistance reject (see `LoopGuardedPaging`'s own doc comment for why a
-/// stretch of this rate's history briefly assumed, incorrectly, that it
-/// also governed every committed transition's visible speed once that type
-/// stopped freezing them -- confirmed live it never did, at any value tried
-/// from 0.85 through `.fast`, which is exactly what led to delegating
-/// committed transitions to `PagingScrollTargetBehavior.paging` directly
-/// instead of hand-computing a target for this rate to apply to). Left at
-/// `.fast` since the reject/bounce-back case is a real direct-manipulation
-/// scroll this rate does genuinely apply to, and a quick bounce-back reads
-/// better than a slow one.
-///
-/// This doesn't fight SwiftUI's own scroll reconciliation the way a manual
-/// `contentOffset` override did (see `LoopGuardedPaging`'s doc comment for
-/// that regression). SwiftUI's
-/// `ScrollView` exposes no modifier for `decelerationRate`, so this places
-/// an invisible, zero-size `UIView` inside the scroll content and walks its
-/// `superview` chain to find the real `UIScrollView` SwiftUI creates under
-/// the hood -- must live *inside* the scrollable content (not a
-/// `.background{}` on the `ScrollView` itself, which composites as a
-/// sibling, not a descendant -- confirmed live to never find anything).
-///
-/// Deferred to the next run-loop tick (`DispatchQueue.main.async`): reading
-/// `superview` the instant `makeUIView` runs, before this view has actually
-/// been inserted into the real hierarchy, would silently find nothing.
-private struct PagerScrollViewFinder: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView(frame: .zero)
-        view.isHidden = true
-        view.isUserInteractionEnabled = false
-        DispatchQueue.main.async { Self.apply(startingFrom: view) }
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        DispatchQueue.main.async { Self.apply(startingFrom: uiView) }
-    }
-
-    private static func apply(startingFrom view: UIView) {
-        var current: UIView? = view
-        while let v = current {
-            if let scrollView = v as? UIScrollView {
-                scrollView.decelerationRate = .fast
-                return
-            }
-            current = v.superview
-        }
-    }
-}
-
-/// Keeps a vertical list nested inside the Taste pager from fighting the
-/// pager. Drop it in the inner `ScrollView`'s *content* (same placement rule
-/// as `PagerScrollViewFinder`): it finds the inner `UIScrollView` and the
-/// pager's above it, and while a drag is actually scrolling the inner list
-/// it switches the pager's pan off, so reaching the end of a list never
-/// flips the page underneath it (live feedback: "in scrollable elements it
-/// interferes with entire page scroll"). A list that fits never takes the
-/// drag at all -- pair with `.scrollBounceBehavior(.basedOnSize)` -- so the
-/// page still swipes from anywhere on it. Internal: `TasteMapView.swift`
-/// uses it too.
-struct NestedScrollIsolator: UIViewRepresentable {
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView(frame: .zero)
-        view.isHidden = true
-        view.isUserInteractionEnabled = false
-        let coordinator = context.coordinator
-        DispatchQueue.main.async { coordinator.attach(startingFrom: view) }
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        let coordinator = context.coordinator
-        DispatchQueue.main.async { coordinator.attach(startingFrom: uiView) }
-    }
-
-    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
-        coordinator.detach()
-    }
-
-    final class Coordinator: NSObject {
-        private weak var inner: UIScrollView?
-        private weak var outer: UIScrollView?
-
-        func attach(startingFrom view: UIView) {
-            var found: [UIScrollView] = []
-            var current = view.superview
-            while let v = current, found.count < 2 {
-                if let scrollView = v as? UIScrollView { found.append(scrollView) }
-                current = v.superview
-            }
-            guard found.count == 2 else { return }
-            if inner !== found[0] {
-                inner?.panGestureRecognizer.removeTarget(self, action: #selector(innerPanChanged(_:)))
-                found[0].panGestureRecognizer.addTarget(self, action: #selector(innerPanChanged(_:)))
-                inner = found[0]
-            }
-            outer = found[1]
-        }
-
-        func detach() {
-            inner?.panGestureRecognizer.removeTarget(self, action: #selector(innerPanChanged(_:)))
-            outer?.panGestureRecognizer.isEnabled = true
-        }
-
-        @objc private func innerPanChanged(_ pan: UIPanGestureRecognizer) {
-            switch pan.state {
-            case .began:
-                // Only when the list really scrolls; a list that fits leaves
-                // the drag to the pager.
-                guard let inner, inner.contentSize.height > inner.bounds.height + 1 else { return }
-                outer?.panGestureRecognizer.isEnabled = false
-            case .ended, .cancelled, .failed:
-                outer?.panGestureRecognizer.isEnabled = true
-            default:
-                break
-            }
-        }
-    }
-}
-
 extension View {
-    /// The inner scroll area of a Taste page, held a little smaller than the
-    /// space it's given: a margin at the sides and bottom that always swipes
-    /// the page, so a long list never covers the whole screen.
+    /// The inner scroll area of a Taste page (put it on the `ScrollView`).
+    /// A drag that starts on the list scrolls only the list while it has more
+    /// to show (`pagerNestedScroll`); a list that fits lets the page swipe.
+    /// It's held a little smaller than the space it's given: a margin at the
+    /// sides and bottom always swipes the page, so a long list never covers
+    /// the whole screen.
     func nestedTasteScrollRegion() -> some View {
-        padding(.horizontal, 6)
+        pagerNestedScroll()
+            .padding(.horizontal, 6)
             .padding(.bottom, 28)
     }
 }
 
-/// Vertical, Reels/Shorts-style paging container: one full-screen page per
-/// index, snapping via `LoopGuardedPaging` (standard one-page-per-swipe
-/// paging -- see its own doc comment). A real swipe is tracked read-only, by
-/// the paging commit and `onScrollPhaseChange` (for the dot rail + page-change
-/// haptic); a dot tap/drag jumps via `ScrollViewReader.scrollTo(_:anchor:)`.
-/// Nothing binds the scroll position to state, so nothing can pull a swipe
-/// back to a stale page. The last page also gets an
-/// explicit "back to top" button (see `body`'s bottom overlay) -- replaces
-/// the wrap-around swipe-past-the-last-page transition this container used
-/// to have, removed 2026-09-23 per user ask.
+/// The Taste tab's Reels/Shorts-style pager: one full-screen page per index
+/// on `VerticalPager` (real UIKit paging, see its doc comment), with the dot
+/// rail and, on the last page, a "Back to Top" button drawn over it.
 private struct TastePagerContainer<Content: View>: View {
-    @Environment(\.tasteTheme) private var theme
     let count: Int
     /// Page index, plus the real top/bottom safe-area insets (status bar,
-    /// tab bar) for that page to apply *itself* -- deliberately not applied
-    /// by this container from the outside (see the `body` note on why that
-    /// broke full-bleed backgrounds like the pages' grain gradient).
+    /// tab bar) for that page to apply *itself*, so full-bleed backgrounds
+    /// like the grain gradient still reach the screen edges.
     let content: (Int, CGFloat, CGFloat) -> Content
 
-    @State private var currentPage: Int = 0
+    @State private var pager = VerticalPagerState()
 
     init(count: Int, @ViewBuilder content: @escaping (Int, CGFloat, CGFloat) -> Content) {
         self.count = count
@@ -1043,148 +735,75 @@ private struct TastePagerContainer<Content: View>: View {
     }
 
     var body: some View {
-        // Measure-then-ignore: an outer `GeometryReader` that does *not*
-        // ignore safe area exists purely to read `probeGeo.safeAreaInsets`
-        // correctly -- including the tab bar's reserved height when this is
-        // embedded in `MainTabView`, which is real, automatic SwiftUI
-        // safe-area propagation, not something bespoke. The *inner*
-        // `GeometryReader` carries the actual `.ignoresSafeArea()` (see its
-        // own note for why that specific placement is load-bearing for the
-        // paging math) and uses the probe's insets to pad every page
-        // manually instead of guessing. Two failed simpler attempts before
-        // this one: a full `.ignoresSafeArea()` alone let the first page
-        // render underneath the tab bar (it escapes *every* ambient
-        // safe-area context, not just the device notch this container
-        // wants to bleed under); reading insets from `UIWindow` directly
-        // (instead of this probe) got the device's physical home-indicator
-        // inset but had no idea a tab bar was reserving additional space on
-        // top of it.
+        // Measure, then ignore: this reader keeps the safe area so it can read
+        // the real insets (including the tab bar's), and the pager below
+        // ignores it and hands the insets to each page.
         GeometryReader { probeGeo in
             let topInset = probeGeo.safeAreaInsets.top
             let bottomInset = probeGeo.safeAreaInsets.bottom
-
-            // `.ignoresSafeArea()` on this reader (not just its background)
-            // is load-bearing, confirmed live: a plain `GeometryReader`
-            // reports its *safe-area-excluded* size, but
-            // `.scrollTargetBehavior(.paging)` snaps against the view's
-            // *full* bounds regardless -- a small, constant per-page gap
-            // between "declared page height" and "actual snap distance"
-            // that compounds linearly with page index. Landing on a page
-            // several swipes in came up short of its own top, with the
-            // next page's edge already bleeding in at the bottom.
-            GeometryReader { outerGeo in
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical) {
-                        VStack(spacing: 0) {
-                            ForEach(0..<count, id: \.self) { i in
-                                content(i, topInset, bottomInset)
-                                    .frame(width: outerGeo.size.width, height: outerGeo.size.height)
-                                    .clipped()
-                                    .id(i)
-                            }
-                        }
-                        .scrollTargetLayout()
-                        .background {
-                            // Must live *inside* the ScrollView's own
-                            // scrollable content, not as a `.background{}`
-                            // on the `ScrollView` itself -- that would place
-                            // it as a *sibling* of the real `UIScrollView`,
-                            // not a descendant, so walking `superview` from
-                            // there would climb past it and never find it
-                            // (confirmed live). See `PagerScrollViewFinder`'s
-                            // own doc comment for what it's for.
-                            PagerScrollViewFinder()
-                        }
-                    }
-                    // 2026-10-17: no `.scrollPosition(id:)` binding any more. Its getter
-                    // returned `currentPage`, which only catches up with a swipe after
-                    // the async `onCommit` below -- so any re-render in between (covers
-                    // and reveal animations loading, i.e. constantly on first launch)
-                    // had SwiftUI reconcile the scroll back to the stale page: the
-                    // reported "snaps back". `currentPage` is now read-only with
-                    // respect to the scroll: set by the commit (dots + haptic as the
-                    // page turns) and re-derived from the real offset once scrolling
-                    // goes idle. Moves go through `jump(to:proxy:)` only.
-                    .scrollTargetBehavior(LoopGuardedPaging(onCommit: { page in
-                        currentPage = page
-                    }))
-                    .onScrollPhaseChange { _, phase, context in
-                        guard phase == .idle else { return }
-                        let height = context.geometry.containerSize.height
-                        guard height > 0, count > 0 else { return }
-                        let y = context.geometry.contentOffset.y + context.geometry.contentInsets.top
-                        let page = min(max(Int((y / height).rounded()), 0), count - 1)
-                        if page != currentPage { currentPage = page }
-                    }
-                    .scrollIndicators(.hidden)
-                    .scrollBounceBehavior(.basedOnSize, axes: .vertical)
-                    .background(Color.sjCream.ignoresSafeArea())
-                    .overlay(alignment: .trailing) {
-                        if count > 1 {
-                            PageIndicatorDots(count: count, current: currentPage) { target in
-                                jump(to: target, proxy: proxy)
-                            }
-                            .padding(.trailing, 6)
-                        }
-                    }
-                    // Replaces the old wrap-around loop transition's "back to page 0"
-                    // affordance -- swiping past the last page used to trigger that
-                    // automatically; now it just stops (plain paging), and this button
-                    // (shown only on the last page) is the explicit way back to the top.
-                    .overlay(alignment: .bottom) {
-                        if count > 1, currentPage == count - 1 {
-                            Button {
-                                Haptics.light()
-                                jump(to: 0, proxy: proxy)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image("icon-arrow-up")
-                                        .renderingMode(.template)
-                                        .resizable().scaledToFit()
-                                        .frame(width: 11, height: 11)
-                                    Text("Back to Top")
-                                        .font(.jakarta(13, weight: .bold))
-                                }
-                                .foregroundStyle(theme.ink)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .background {
-                                    Capsule()
-                                        .fill(Color.clear)
-                                        .glassEffect(.regular, in: Capsule())
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.bottom, 24 + bottomInset)
-                            .transition(.opacity)
-                        }
-                    }
-                    .animation(.easeOut(duration: 0.2), value: currentPage == count - 1)
-                    .onChange(of: currentPage) { old, new in
-                        guard old != new else { return }
-                        Haptics.light()
-                    }
+            ZStack {
+                VerticalPager(count: count, state: pager) { i in
+                    content(i, topInset, bottomInset)
                 }
+                // Reads `pager.currentPage`, so it lives in its own view: if
+                // this body read it, every page would re-render on each turn.
+                TastePagerChrome(count: count, bottomInset: bottomInset, pager: pager)
             }
+            .background(Color.sjCream)
             .ignoresSafeArea()
         }
     }
+}
 
-    /// Dot-rail tap/scrub, and the last page's "back to top" button -- a
-    /// real swipe no longer routes through here at all; `LoopGuardedPaging`
-    /// reports its resolved page directly to native scroll physics instead
-    /// (see its own doc comment for the long history of why). Neither of
-    /// this function's callers have live drag velocity to continue out of,
-    /// so starting this glide from rest is correct here in a way it stopped
-    /// being for a real swipe.
-    ///
-    /// (The `.scrollPosition(id:)` binding whose write ordering this used to
-    /// work around is gone -- see the note at `.scrollTargetBehavior` -- so
-    /// `currentPage` here only drives the dot rail.)
-    private func jump(to target: Int, proxy: ScrollViewProxy) {
-        withAnimation(.easeInOut(duration: 0.4)) {
-            currentPage = target
-            proxy.scrollTo(target, anchor: .top)
+/// Dot rail, last-page "Back to Top" button and the page-turn haptic.
+private struct TastePagerChrome: View {
+    @Environment(\.tasteTheme) private var theme
+    let count: Int
+    let bottomInset: CGFloat
+    let pager: VerticalPagerState
+
+    var body: some View {
+        let isLast = count > 1 && pager.currentPage == count - 1
+        ZStack {
+            if count > 1 {
+                PageIndicatorDots(count: count, current: pager.currentPage) { target in
+                    pager.scroll(to: target)
+                }
+                .padding(.trailing, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            }
+            if isLast {
+                Button {
+                    Haptics.light()
+                    pager.scroll(to: 0)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image("icon-arrow-up")
+                            .renderingMode(.template)
+                            .resizable().scaledToFit()
+                            .frame(width: 11, height: 11)
+                        Text("Back to Top")
+                            .font(.jakarta(13, weight: .bold))
+                    }
+                    .foregroundStyle(theme.ink)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background {
+                        Capsule()
+                            .fill(Color.clear)
+                            .glassEffect(.regular, in: Capsule())
+                    }
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 24 + bottomInset)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: isLast)
+        .onChange(of: pager.currentPage) { old, new in
+            guard old != new else { return }
+            Haptics.light()
         }
     }
 }
@@ -1460,7 +1079,7 @@ private struct SceneCanonContent: View {
                 shareRows
             } else {
                 ScrollView(.vertical) {
-                    rows.background { NestedScrollIsolator() }
+                    rows
                 }
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize, axes: .vertical)
@@ -1607,7 +1226,7 @@ private struct StandingsList: View {
                     cardStack
                 } else {
                     ScrollView(.vertical) {
-                        cardStack.background { NestedScrollIsolator() }
+                        cardStack
                     }
                     .scrollIndicators(.hidden)
                     .scrollBounceBehavior(.basedOnSize, axes: .vertical)
@@ -1813,10 +1432,7 @@ private struct StackedBarView: View {
             .animation(.easeOut(duration: 0.8).delay(0.15), value: grown)
         }
         .frame(height: 14)
-        .onScrollVisibilityChange(threshold: 0.15) { visible in
-            guard !grown, visible else { return }
-            grown = true
-        }
+        .onPagerPageVisible { grown = true }
     }
 }
 
@@ -2282,10 +1898,7 @@ private struct ScoreRampChartView: View {
                                 }
                             }
                             .frame(height: 88, alignment: .bottom)
-                            .onScrollVisibilityChange(threshold: 0.15) { visible in
-                                guard !grown, visible else { return }
-                                grown = true
-                            }
+                            .onPagerPageVisible { grown = true }
                             Rectangle().fill(theme.line).frame(height: 1)
                         }
                         if let mean {
@@ -2407,10 +2020,7 @@ private struct ActivitySparkView: View {
                     }
                 }
                 .frame(height: 52, alignment: .bottom)
-                .onScrollVisibilityChange(threshold: 0.15) { visible in
-                    guard !grown, visible else { return }
-                    grown = true
-                }
+                .onPagerPageVisible { grown = true }
                 if let hover, timeline.indices.contains(hover) {
                     BinTooltip(text: "\(monthLabel(timeline[hover].month)) · \(timeline[hover].count)")
                         .position(x: geo.size.width * (CGFloat(hover) + 0.5) / CGFloat(timeline.count), y: -14)
@@ -2459,9 +2069,8 @@ private struct CountUpText: View {
 }
 
 /// Scroll-triggered fade-up wrapper, firing once when ~15% visible -- port of
-/// web's `IntersectionObserver`-based `Reveal`. Uses the native
-/// `onScrollVisibilityChange` (iOS 18+; this project's deployment target is
-/// pinned to iOS 26, so no availability gating is needed).
+/// web's `IntersectionObserver`-based `Reveal`. Fires when its pager page
+/// comes on screen (`onPagerPageVisible`), or right away outside the pager.
 private struct RevealSection<Content: View>: View {
     @ViewBuilder var content: Content
 
@@ -2471,8 +2080,8 @@ private struct RevealSection<Content: View>: View {
         content
             .opacity(isVisible ? 1 : 0)
             .offset(y: isVisible ? 0 : 16)
-            .onScrollVisibilityChange(threshold: 0.15) { visible in
-                guard !isVisible, visible else { return }
+            .onPagerPageVisible {
+                guard !isVisible else { return }
                 if UIAccessibility.isReduceMotionEnabled {
                     isVisible = true
                 } else {

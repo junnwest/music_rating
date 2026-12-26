@@ -336,10 +336,7 @@ struct CountryMixView: View {
             .animation(.easeOut(duration: 0.8).delay(0.15), value: grown)
         }
         .frame(height: 14)
-        .onScrollVisibilityChange(threshold: 0.15) { visible in
-            guard !grown, visible else { return }
-            grown = true
-        }
+        .onPagerPageVisible { grown = true }
     }
 
     @ViewBuilder

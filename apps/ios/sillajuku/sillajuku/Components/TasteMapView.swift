@@ -129,12 +129,11 @@ struct TasteMapView: View {
                                                removal: .move(edge: .leading).combined(with: .opacity))
                                 : .asymmetric(insertion: .move(edge: .leading).combined(with: .opacity),
                                                removal: .move(edge: .trailing).combined(with: .opacity)))
-                            .background { NestedScrollIsolator() }
                     }
                     .scrollIndicators(.hidden)
                     // A list that fits doesn't take the drag (the page swipes
-                    // from it); one that scrolls holds the pager still while
-                    // it does -- see `NestedScrollIsolator`.
+                    // from it); a drag on one that scrolls never moves the
+                    // pager -- see `nestedTasteScrollRegion`.
                     .scrollBounceBehavior(.basedOnSize, axes: .vertical)
                     .nestedTasteScrollRegion()
                 }
