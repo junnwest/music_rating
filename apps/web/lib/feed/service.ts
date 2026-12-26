@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { cacheGet, cacheSet } from '../cache';
 import type { FeedItemRow, ReleaseGroupEmbed } from '../sj/data';
+import { groupRatedTrackRows, type RatedTrack } from '../sj/ratedTrackRows';
 import { buildFeedTaste, type TasteRating } from './taste';
 import { FEED_VERSION, rankExplore } from './ranking';
 import { hidesKorean, isKoreanPost, isMostlyHangul, KOREAN_READER, localeFit, type ViewerLocale } from './locale';
@@ -118,6 +119,18 @@ async function social(db: SupabaseClient, entries: FeedEntry[], viewer: string |
   return { likes, comments, participants, likedKeys, affinity };
 }
 
+/** The tracks each album post's author rated on that album, sent with the page so web feed
+ *  cards don't insert their "Rated N tracks" chip after rendering (which pushed the cards below
+ *  them down). Undefined on failure: the cards then ask for it themselves. */
+async function postRatedTracks(db: SupabaseClient, entries: FeedEntry[]): Promise<Record<string, RatedTrack[]> | undefined> {
+  const posts = entries.flatMap(e => e.kind === 'rating' && e.item.release_groups?.id ? [e.item] : []);
+  if (posts.length === 0) return {};
+  const { data, error } = await db.rpc('get_post_rated_tracks', {
+    p_user_ids: posts.map(p => p.user_id), p_release_group_ids: posts.map(p => p.release_groups!.id) });
+  if (error) { console.error('[home-feed] rated tracks failed:', error.message); return undefined; }
+  return groupRatedTrackRows((data as any[] | null) ?? []);
+}
+
 export async function homeFeed(db: SupabaseClient, viewer: string | null, tab: FeedTab, rawCursor: string | null,
   locale: ViewerLocale = KOREAN_READER): Promise<HomeFeedPage> {
   const cursor = rawCursor ? decodeCursor(rawCursor) : null;
@@ -198,9 +211,9 @@ export async function homeFeed(db: SupabaseClient, viewer: string | null, tab: F
   const loaded = await loadEntries(db, pageRefs, tab, viewer, blocked, dismissed);
   const byKey = new Map(loaded.entries.filter(e => tab !== 'following' || following.has(entryAuthor(e))).map(e => [entryKey(e), e]));
   const entries = pageRefs.flatMap(ref => byKey.has(ref.key) ? [byKey.get(ref.key)!] : []);
-  const signals = await social(db, entries, viewer);
+  const [signals, ratedTracks] = await Promise.all([social(db, entries, viewer), postRatedTracks(db, entries)]);
   await saveSnapshot(sessionId, snapshot);
-  return { entries, nextCursor, sessionId, version: FEED_VERSION,
+  return { entries, nextCursor, sessionId, version: FEED_VERSION, ...(ratedTracks ? { ratedTracks } : {}),
     positions: Object.fromEntries(pageRefs.map((r, i) => [r.key, offset + i])),
     reasons: Object.fromEntries(pageRefs.map(r => [r.key, r.bucket])),
     likeCounts: signals.likes, commentCounts: signals.comments, likedKeys: signals.likedKeys };

@@ -10,6 +10,7 @@ import type { FeedItemRow } from './data';
 import type { FeedTab, HomeFeedPage } from '../feed/types';
 import type { HomeModules } from '../feed/modules';
 import { supabase } from '../supabaseClient';
+import { primePostRatedTracks } from './postRatedTracks';
 
 export async function fetchHomeFeed(tab: FeedTab, cursor?: string): Promise<HomeFeedPage> {
   const session = supabase ? (await supabase.auth.getSession()).data.session : null;
@@ -19,7 +20,13 @@ export async function fetchHomeFeed(tab: FeedTab, cursor?: string): Promise<Home
     cache: 'no-store', headers: session ? { Authorization: `Bearer ${session.access_token}` } : {},
   });
   if (!res.ok) throw new Error(`feed ${res.status}`);
-  return await res.json() as HomeFeedPage;
+  const page = await res.json() as HomeFeedPage;
+  // Cards read these synchronously, so the "Rated N tracks" chips render with the cards.
+  if (page.ratedTracks) {
+    primePostRatedTracks(page.entries.flatMap(e => e.kind === 'rating' && e.item.release_groups?.id
+      ? [{ userId: e.item.user_id, releaseGroupId: e.item.release_groups.id }] : []), page.ratedTracks);
+  }
+  return page;
 }
 
 /** Home's personal cards (/api/feed/home/modules). Signed-in only; throws on a non-OK response. */

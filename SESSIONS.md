@@ -4,6 +4,10 @@ Historical record of shipped features and session notes. Not needed at conversat
 
 ---
 
+**2026-12-26 (Mac) — Home feed sends "Rated N tracks" with the page.**
+- Web feed cards inserted the chip after rendering, pushing the cards below them down. `homeFeed` now runs `get_post_rated_tracks` alongside `social()` and returns `ratedTracks` (keyed `userId:releaseGroupId`; omitted if the lookup fails, so cards fall back to fetching it themselves). `fetchHomeFeed` primes the `postRatedTracks` cache; `RatedTracksDropdown` reads it synchronously via `peekPostRatedTracks`. Row grouping is shared in `lib/sj/ratedTrackRows.ts`. iOS ignores the new field.
+- Checked: tsc clean.
+
 **2026-12-26 (Windows) — iOS Home cards (unbuilt).**
 - Port of the web cards: `Main/HomeCards.swift` (HomeModulesResponse/ModuleAlbum/NearbyPick decoders, `RecentlyOpened` in UserDefaults, `CardPlacement` = mulberry32 + slots + interleave, `HomeCardsModel`, card views in FeedCard's surface/corner/shadow). `HomeView`: `homeCards` on the view model, loaded in `load()` and `refreshExplore()`; cards placed after posts via an enumerated ForEach, Explore only. `AlbumDetailView.onAppear` records the open.
 - Differences from web: unrated check for opened albums is one `ratings` query at load (no app-wide ratings store), so a card rated in place stays until the next refresh; layout re-rolls per load/refresh rather than per page mount; no cards on an empty Explore feed.

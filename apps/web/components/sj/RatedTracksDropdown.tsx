@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { ChevronDown, Music2 } from 'lucide-react';
 import ScoreBadge from './ScoreBadge';
 import { useLanguage } from '../../lib/i18n';
-import { loadPostRatedTracks, type RatedTrack } from '../../lib/sj/postRatedTracks';
+import { loadPostRatedTracks, peekPostRatedTracks, type RatedTrack } from '../../lib/sj/postRatedTracks';
 import { trackAnchorHref, trackAnchorId } from '../../lib/sj/trackLinks';
 
 /**
@@ -24,13 +24,17 @@ export default function RatedTracksDropdown({
   className?: string;
 }) {
   const { t } = useLanguage();
-  const [tracks, setTracks] = useState<RatedTrack[] | null>(null);
+  // Already known (the home feed sends it with the page): render with the chip
+  // in place on the first paint instead of inserting it afterwards.
+  const [tracks, setTracks] = useState<RatedTrack[] | null>(
+    () => peekPostRatedTracks(userId, releaseGroupId) ?? null,
+  );
   const [open, setOpen] = useState(false);
   const listId = useId();
 
   useEffect(() => {
     let live = true;
-    setTracks(null);
+    setTracks(peekPostRatedTracks(userId, releaseGroupId) ?? null);
     loadPostRatedTracks(userId, releaseGroupId).then((r) => live && setTracks(r));
     return () => {
       live = false;

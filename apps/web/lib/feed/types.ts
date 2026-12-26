@@ -1,5 +1,6 @@
 import type { FeedItemRow, ReleaseGroupEmbed } from '../sj/data';
 import type { MixSharePost } from '../sj/mixShares';
+import type { RatedTrack } from '../sj/ratedTrackRows';
 
 export type FeedTab = 'explore' | 'following';
 export type FeedBucket = 'taste' | 'adjacent' | 'social' | 'community' | 'exploration';
@@ -23,6 +24,9 @@ export interface HomeFeedPage {
   likeCounts: Record<string, number>;
   commentCounts: Record<string, number>;
   likedKeys: string[];
+  /** "Rated N tracks" for the page's album posts, keyed `${userId}:${releaseGroupId}`; a pair
+   *  that is absent rated none. Missing entirely when the lookup failed (cards then fetch it). */
+  ratedTracks?: Record<string, RatedTrack[]>;
 }
 
 export interface Candidate {
