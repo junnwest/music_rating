@@ -66,10 +66,15 @@ async function wikiGet(params: Record<string, string>): Promise<any> {
 
 // Same category heuristic as backfill-native-names — bias to the music article, reject concepts.
 const MUSIC_RE = /singer|rapper|band|group|musician|hip.?hop|k.?pop|j.?pop|vocalist|duo|trio|quartet|discograph|album|song/i;
+const NOT_ARTIST_RE = /\btaxa\b|'species' microformats|songbirds|\bbirds\b|mytholog|goddess|\bdeities\b/i;
 const FALSE_POS_RE = /buddh|religion|hindu|virtue|plant|species|genus|food|dish|cuisine|writing.?system|alphabet|calligraph|numeral|\byear\b|century/i;
 function categoriesAreMusicArtist(cats: string[]): boolean | null {
   if (!cats.length) return null;
   const s = cats.join(' ');
+  // Checked FIRST: MUSIC_RE matches substrings, so the bird article 'Swallow' (Category:Songbirds) and
+  // 'Muse' → Muses ('Music and singing goddesses', 'Musicians in Greek mythology') passed as music and
+  // gave 제비과 / 무사 (12-26). Taxon and mythology pages are never an artist.
+  if (NOT_ARTIST_RE.test(s)) return false;
   if (MUSIC_RE.test(s)) return true;
   if (FALSE_POS_RE.test(s)) return false;
   return null;
@@ -101,11 +106,11 @@ export async function findKoPhonetic(name: string): Promise<string | null> {
     if (ko) {
       const isMusic = categoriesAreMusicArtist(cats);
       if (isMusic === true && !isDisambig) return ko;
-      if (isMusic === false) return null;
       // ambiguous / disambiguation page → fall through to search
     }
     // Has langlinks but no ko (or non-Hangul ko), and it's a real (non-disambig) article → no match.
-    if (links.length > 0 && !isDisambig) return null;
+    // A non-music page of the same name (the Muses) → try the search for the act (Muse (band)).
+    if (links.length > 0 && !isDisambig && categoriesAreMusicArtist(cats) !== false) return null;
   }
 
   const search = await wikiGet({ action: 'query', list: 'search', srsearch: `${name} singer OR band OR musician OR rapper`, srlimit: '5', srnamespace: '0' });
@@ -113,20 +118,27 @@ export async function findKoPhonetic(name: string): Promise<string | null> {
   if (!results.length) return null;
 
   const nn = normalizeStr(name), nnNoSpace = nn.replace(/\s/g, '');
-  const hit =
-    results.find(r => normalizeStr(r.title) === nn) ??
-    results.find(r => normalizeStr(stripDisambig(r.title)) === nn) ??
-    results.find(r => normalizeStr(stripDisambig(r.title)).replace(/\s/g, '') === nnNoSpace) ??
-    results.find(r => normalizeStr(r.title).replace(/\s/g, '') === nnNoSpace);
-  if (!hit) return null;
-
-  const hd = await wikiGet({ action: 'query', titles: hit.title, prop: 'langlinks|categories', lllimit: '500', cllimit: '50' });
-  const hPage = (Object.values(hd?.query?.pages ?? {}) as any[])[0];
-  if (!hPage) return null;
-  const hLinks = (hPage.langlinks ?? []).map((l: any) => ({ lang: l.lang, title: l['*'] }));
-  const hCats = (hPage.categories ?? []).map((c: any) => (c.title as string).replace(/^Category:/, ''));
-  if (categoriesAreMusicArtist(hCats) === false) return null;
-  return pickKo(hLinks);
+  const matchers = [
+    (r: any) => normalizeStr(r.title) === nn,
+    (r: any) => normalizeStr(stripDisambig(r.title)) === nn,
+    (r: any) => normalizeStr(stripDisambig(r.title)).replace(/\s/g, '') === nnNoSpace,
+    (r: any) => normalizeStr(r.title).replace(/\s/g, '') === nnNoSpace,
+  ];
+  const hits = [...new Set(matchers.flatMap(m => results.filter(m)).map(r => r.title as string))].slice(0, 3);
+  // A search hit must be CLEARLY a music article (categories say so). Before 12-26 an unknown
+  // verdict was accepted, so the bird article "Swallow" gave Korean rock act Swallow and a UK duo
+  // 제비과 (the bird family), and "Muse" gave 무사 (the Muses). Try the next same-name title instead:
+  // "Muse (band)" → 뮤즈.
+  for (const title of hits) {
+    const hd = await wikiGet({ action: 'query', titles: title, prop: 'langlinks|categories', lllimit: '500', cllimit: '50', redirects: '1' });
+    const hPage = (Object.values(hd?.query?.pages ?? {}) as any[])[0];
+    if (!hPage || hPage.missing) continue;
+    const hCats = (hPage.categories ?? []).map((c: any) => (c.title as string).replace(/^Category:/, ''));
+    if (categoriesAreMusicArtist(hCats) !== true || /disambigu/i.test(hCats.join(' '))) continue;
+    const ko = pickKo((hPage.langlinks ?? []).map((l: any) => ({ lang: l.lang, title: l['*'] })));
+    if (ko) return ko;
+  }
+  return null;
 }
 
 async function main() {
