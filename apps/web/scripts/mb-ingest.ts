@@ -325,7 +325,7 @@ async function findOrCreateArtistByMbid(db: DB, detail: MbArtistDetail): Promise
     name: detail.name,
     // Same invariant as itunes-ingest-core: a Hangul primary name IS the native name.
     name_native: native ?? (/[가-힣]/.test(detail.name ?? '') ? detail.name : null),
-    native_language: native ? detectLanguage(native) : null,
+    native_language: native ? detectLanguage(native, detail.country) : null,
     country: detail.country,
     disambiguation: detail.disambiguation,
     source_status: 'mb_verified',
@@ -396,8 +396,12 @@ export async function healArtistNames(db: DB, artistId: string, detail: MbArtist
     await upsertMbAliases(db, artistId, detail);
     const native = pickNative(detail);
     if (native) {
-      await db.from('artists').update({ name_native: native, native_language: detectLanguage(native) })
+      await db.from('artists').update({ name_native: native, native_language: detectLanguage(native, detail.country) })
         .eq('id', artistId).is('name_native', null);
+    }
+    // A stub is created from a credit with no country, so a kanji name got zh; once MB gives JP, retag.
+    if (detail.country === 'JP') {
+      await db.from('artists').update({ native_language: 'ja' }).eq('id', artistId).eq('native_language', 'zh');
     }
   } catch (e) {
     console.warn(`  [names] ${detail.name}: ${(e as Error).message}`);  // best-effort: never fails an ingest

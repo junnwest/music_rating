@@ -165,10 +165,12 @@ export function toGroupType(appReleaseType: string): string {
 }
 
 // Detects ISO 639-1 language from script. Returns null for Latin/ASCII text.
-export function detectLanguage(s: string): string | null {
+// `country` (optional): a kanji-only name (中島美嘉, 久石譲) has no kana, so on script alone it reads as
+// Chinese; 694 JP artists were tagged zh that way (12-26). With country JP it is Japanese.
+export function detectLanguage(s: string, country?: string | null): string | null {
   if (/[가-힣ᄀ-ᇿ]/.test(s)) return 'ko';
   if (/[぀-ゟ゠-ヿ]/.test(s)) return 'ja';
-  if (/[一-鿿]/.test(s)) return 'zh';
+  if (/[一-鿿]/.test(s)) return country === 'JP' ? 'ja' : 'zh';
   return null;
 }
 
